@@ -65,6 +65,66 @@ describe('Combobox', () => {
     expect(trigger).toHaveTextContent('Euro');
     expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
+
+  it('keeps chip removal and clear as real buttons outside the combobox', async () => {
+    const onChange = vi.fn();
+    function Multi() {
+      const [value, setValue] = useState<string[]>(['inr', 'eur']);
+      return (
+        <Combobox
+          multi
+          aria-label="Currencies"
+          options={options}
+          value={value}
+          onValueChange={(next) => {
+            setValue(next);
+            onChange(next);
+          }}
+        />
+      );
+    }
+    const { user } = renderWithProviders(<Multi />);
+    const trigger = screen.getByRole('combobox', { name: 'Currencies' });
+    expect(trigger.querySelectorAll('button, [role="button"]')).toHaveLength(0);
+
+    const removeEuro = screen.getByRole('button', { name: 'Remove Euro' });
+    expect(trigger.contains(removeEuro)).toBe(false);
+    await user.click(removeEuro);
+    expect(onChange).toHaveBeenLastCalledWith(['inr']);
+    expect(trigger).toHaveFocus();
+
+    await user.keyboard('{Backspace}');
+    expect(onChange).toHaveBeenLastCalledWith([]);
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument();
+  });
+
+  it('clears a single selection from the sibling clear button', async () => {
+    const onChange = vi.fn();
+    function Single() {
+      const [value, setValue] = useState<string | null>('usd');
+      return (
+        <Combobox
+          aria-label="Currency"
+          options={options}
+          value={value}
+          onValueChange={(next) => {
+            setValue(next);
+            onChange(next);
+          }}
+        />
+      );
+    }
+    const { user } = renderWithProviders(<Single />);
+    const trigger = screen.getByRole('combobox', { name: 'Currency' });
+    expect(trigger).toHaveTextContent('US Dollar');
+    const clear = screen.getByRole('button', { name: 'Clear selection' });
+    expect(trigger.contains(clear)).toBe(false);
+    await user.click(clear);
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    expect(trigger).toHaveTextContent('Select…');
+    expect(trigger).toHaveFocus();
+  });
 });
 
 describe('SimpleSelect', () => {

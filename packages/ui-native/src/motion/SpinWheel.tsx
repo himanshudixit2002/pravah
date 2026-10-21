@@ -40,6 +40,11 @@ export interface SpinWheelProps {
   readonly durationMs?: number;
   readonly minTurns?: number;
   readonly accessibilityLabel?: string;
+  /**
+   * Segment label colour. Default `theme.colors.primaryForeground`; set it together with custom
+   * segment colours.
+   */
+  readonly labelColor?: string | undefined;
   /** Builds the screen-reader announcement for a result. */
   readonly resultAnnouncement?: (label: string) => string;
   readonly style?: StyleProp<ViewStyle> | undefined;
@@ -66,6 +71,7 @@ export function SpinWheel({
   durationMs = 4800,
   minTurns = 5,
   accessibilityLabel = 'Prize wheel',
+  labelColor,
   resultAnnouncement = (label) => `Result: ${label}`,
   style,
 }: SpinWheelProps) {
@@ -224,7 +230,7 @@ export function SpinWheel({
                   y={radius + LABEL_SIZE / 3}
                   text={segment.label}
                   font={font}
-                  color="#ffffff"
+                  color={labelColor ?? theme.colors.primaryForeground}
                 />
               </Group>
             ))}

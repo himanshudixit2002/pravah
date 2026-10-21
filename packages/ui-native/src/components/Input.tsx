@@ -10,14 +10,15 @@ import {
 } from 'react-native';
 import { cn } from '../lib/cn';
 import { tw } from '../theme/classes';
+import { controlHeightClass } from '../theme/sizes';
 import { useTheme } from '../theme/ThemeProvider';
 import { Field, type FieldProps } from './Field';
 
 export type InputSize = 'md' | 'lg';
 
 const SIZES: Record<InputSize, string> = {
-  md: 'h-11 rounded-lg px-3',
-  lg: 'h-13 rounded-xl px-4',
+  md: cn(controlHeightClass.md, 'rounded-lg px-3'),
+  lg: cn(controlHeightClass.lg, 'rounded-xl px-4'),
 };
 
 export interface InputProps

@@ -19,8 +19,8 @@ export const inputVariants = cva(
   {
     variants: {
       size: {
-        sm: 'h-8 min-h-8 px-2.5 text-xs',
-        md: 'h-10 min-h-10 px-3 text-sm',
+        sm: 'h-8 min-h-8 px-2.5 text-xs pointer-coarse:min-h-11',
+        md: 'h-10 min-h-10 px-3 text-sm pointer-coarse:min-h-11',
         lg: 'h-11 min-h-11 px-4 text-base',
       },
       state: {

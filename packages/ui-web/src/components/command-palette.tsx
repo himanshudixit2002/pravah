@@ -122,6 +122,7 @@ function useProviderResults(
 
 const itemClasses = cn(
   'relative flex min-h-10 cursor-default items-center gap-3 rounded-md px-2 py-2 text-sm outline-none select-none',
+  'pointer-coarse:min-h-11',
   'data-[selected=true]:bg-muted data-[selected=true]:text-foreground',
   'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50',
   '[&_svg]:text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0',

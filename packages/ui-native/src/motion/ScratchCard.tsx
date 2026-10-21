@@ -43,6 +43,11 @@ export interface ScratchCardProps {
   readonly onReveal?: (() => void) | undefined;
   readonly onProgress?: ((fraction: number) => void) | undefined;
   readonly hintLabel?: string;
+  /**
+   * Colour of `hintLabel` over the foil. Default `theme.colors.primaryForeground`; set it
+   * together with custom `coverColors`.
+   */
+  readonly hintColor?: string | undefined;
   /** Accessible alternative to scratching. */
   readonly revealLabel?: string;
   readonly accessibilityLabel?: string;
@@ -67,6 +72,7 @@ export function ScratchCard({
   onReveal,
   onProgress,
   hintLabel = 'Scratch to reveal',
+  hintColor,
   revealLabel = 'Reveal',
   accessibilityLabel = 'Scratch card',
   disabled = false,
@@ -179,7 +185,7 @@ export function ScratchCard({
                 <Text
                   variant="label"
                   weight="semibold"
-                  style={{ color: '#ffffff', letterSpacing: 1 }}
+                  style={{ color: hintColor ?? theme.colors.primaryForeground, letterSpacing: 1 }}
                 >
                   {hintLabel}
                 </Text>

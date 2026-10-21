@@ -24,3 +24,8 @@ export function starFill(index: number, value: number): number {
   if (remainder >= 0.5) return 0.5;
   return 0;
 }
+
+/** Default screen-reader value, e.g. "3.5 of 5". Apps pass a localised formatter instead. */
+export function ratingValueText(current: number, count: number): string {
+  return `${current} of ${count}`;
+}

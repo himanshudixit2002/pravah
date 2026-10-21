@@ -11,6 +11,7 @@ import {
 import { X } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { mergeLabels } from '../lib/labels';
+import { touchHalo } from '../lib/touch-target';
 import { inputVariants } from './input';
 
 export interface TagInputLabels {
@@ -151,7 +152,10 @@ export const TagInput = forwardRef<HTMLInputElement, TagInputProps>(
                 disabled={disabled}
                 onClick={() => remove(index)}
                 aria-label={labels.remove(tag)}
-                className="text-muted-foreground focus-visible:ring-ring flex size-5 items-center justify-center rounded-sm transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2"
+                className={cn(
+                  'text-muted-foreground focus-visible:ring-ring relative flex size-5 items-center justify-center rounded-sm transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2',
+                  touchHalo,
+                )}
               >
                 <X className="size-3" />
               </button>

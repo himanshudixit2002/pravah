@@ -1,11 +1,20 @@
 'use client';
 
-import { forwardRef, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ForwardedRef,
+  type ReactNode,
+} from 'react';
 import { Command as CommandPrimitive } from 'cmdk';
 import { Check, ChevronsUpDown, X } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { mergeLabels } from '../lib/labels';
-import { Popover, PopoverContent, PopoverTrigger } from './popover';
+import { touchHalo } from '../lib/touch-target';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './popover';
 import { Spinner } from './spinner';
 
 export interface ComboboxOption {
@@ -92,9 +101,23 @@ function useDebouncedCallback(callback: ((query: string) => void) | undefined, d
   };
 }
 
+function assignRef<T>(ref: ForwardedRef<T>, node: T | null): void {
+  if (typeof ref === 'function') ref(node);
+  else if (ref) ref.current = node;
+}
+
+const smallControlClasses = cn(
+  'text-muted-foreground flex items-center justify-center rounded-sm transition-colors outline-none',
+  'focus-visible:ring-ring hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2',
+  'disabled:pointer-events-none',
+);
+
 /**
  * Searchable select built on Popover + cmdk. Supports async option providers and multi select.
- * Keyboard: ArrowDown/Enter opens, arrows move, Enter selects, Escape closes, Backspace removes chips.
+ * The field is a box holding the selection chips (each with its own remove button), the
+ * `role="combobox"` trigger and a clear button as siblings, so no control nests inside another.
+ * Keyboard: ArrowDown/Enter opens, arrows move, Enter selects, Escape closes, Backspace on the
+ * trigger removes the last chip; chips can also be toggled off in the list.
  */
 export const Combobox = forwardRef<HTMLButtonElement, ComboboxProps>((props, ref) => {
   const {
@@ -120,6 +143,11 @@ export const Combobox = forwardRef<HTMLButtonElement, ComboboxProps>((props, ref
   const listId = `${triggerId}-list`;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const setTriggerRef = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node;
+    assignRef(ref, node);
+  };
   const debouncedSearch = useDebouncedCallback(
     onSearch
       ? (q) => {
@@ -162,44 +190,16 @@ export const Combobox = forwardRef<HTMLButtonElement, ComboboxProps>((props, ref
     groups.set(key, list);
   }
 
+  const chips = props.multi ? selectedOptions.slice(0, maxVisibleChips) : [];
+  const hiddenChips = props.multi ? selectedOptions.length - chips.length : 0;
+  const showClear = clearable && selected.length > 0 && !disabled;
+
   const triggerContent =
     selectedOptions.length === 0 ? (
       <span className="text-muted-foreground truncate">{labels.placeholder}</span>
     ) : props.multi ? (
-      <span className="flex min-w-0 flex-wrap items-center gap-1">
-        {selectedOptions.slice(0, maxVisibleChips).map((option) => (
-          <span
-            key={option.value}
-            className="bg-secondary text-secondary-foreground inline-flex h-6 items-center gap-1 rounded-md pr-1 pl-2 text-xs font-medium"
-          >
-            {option.label}
-            <span
-              role="button"
-              tabIndex={-1}
-              aria-label={labels.remove(option.label)}
-              onClick={(event) => {
-                event.stopPropagation();
-                select(option.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  select(option.value);
-                }
-              }}
-              className="text-muted-foreground flex size-4 items-center justify-center rounded-sm hover:bg-foreground/10 hover:text-foreground"
-            >
-              <X className="size-3" />
-            </span>
-          </span>
-        ))}
-        {selectedOptions.length > maxVisibleChips ? (
-          <span className="text-muted-foreground text-xs">
-            +{selectedOptions.length - maxVisibleChips}
-          </span>
-        ) : null}
-      </span>
+      // The chips are visible beside the trigger; the trigger's own value is read out here.
+      <span className="sr-only">{selectedOptions.map((option) => option.label).join(', ')}</span>
     ) : (
       <span className="flex min-w-0 items-center gap-2 truncate">
         {selectedOptions[0]?.icon}
@@ -209,70 +209,101 @@ export const Combobox = forwardRef<HTMLButtonElement, ComboboxProps>((props, ref
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          ref={ref}
-          id={triggerId}
-          type="button"
-          role="combobox"
-          aria-expanded={open}
-          aria-controls={listId}
-          aria-haspopup="listbox"
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledby}
-          aria-describedby={ariaDescribedby}
-          aria-invalid={invalid ? true : undefined}
-          disabled={disabled}
+      <PopoverAnchor asChild>
+        <div
+          data-disabled={disabled ? '' : undefined}
+          data-invalid={invalid ? '' : undefined}
           className={cn(
-            'border-input flex min-h-10 w-full items-center justify-between gap-2 rounded-md border bg-background px-3 py-1.5 text-left text-sm text-foreground shadow-xs',
+            'border-input relative flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border bg-background py-1 pl-3 text-sm text-foreground shadow-xs',
+            showClear ? 'pr-16 pointer-coarse:pr-20' : 'pr-9',
+            'pointer-coarse:min-h-11',
             'duration-fast ease-standard transition-[border-color,box-shadow]',
-            'focus-visible:border-ring focus-visible:ring-ring/40 outline-none focus-visible:ring-2',
-            'disabled:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
-            'aria-invalid:border-destructive',
+            'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-ring/40 has-[:focus-visible]:ring-2',
+            'data-[disabled]:bg-muted data-[disabled]:cursor-not-allowed data-[disabled]:opacity-60',
+            'data-[invalid]:border-destructive',
             'dark:bg-card',
             className,
           )}
-          onKeyDown={(event) => {
-            if ((event.key === 'ArrowDown' || event.key === 'Enter') && !open) {
-              event.preventDefault();
-              setOpen(true);
-            } else if (
-              event.key === 'Backspace' &&
-              props.multi &&
-              props.value.length > 0 &&
-              !open
-            ) {
-              props.onValueChange(props.value.slice(0, -1));
-            }
-          }}
         >
-          {triggerContent}
-          <span className="text-muted-foreground flex shrink-0 items-center gap-1">
-            {clearable && selected.length > 0 && !disabled ? (
-              <span
-                role="button"
-                tabIndex={-1}
-                aria-label={labels.clear}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  clear();
+          {chips.map((option) => (
+            <span
+              key={option.value}
+              className="bg-secondary text-secondary-foreground inline-flex h-6 items-center gap-0.5 rounded-md pr-0.5 pl-2 text-xs font-medium"
+            >
+              {option.label}
+              <button
+                type="button"
+                disabled={disabled}
+                aria-label={labels.remove(option.label)}
+                onClick={() => {
+                  triggerRef.current?.focus();
+                  select(option.value);
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    clear();
-                  }
-                }}
-                className="flex size-5 items-center justify-center rounded-sm hover:text-foreground"
+                className={cn(smallControlClasses, 'relative size-5', touchHalo)}
               >
-                <X className="size-3.5" />
-              </span>
-            ) : null}
-            <ChevronsUpDown className="size-4" />
-          </span>
-        </button>
-      </PopoverTrigger>
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+          {hiddenChips > 0 ? (
+            <span className="text-muted-foreground text-xs">+{hiddenChips}</span>
+          ) : null}
+          <PopoverTrigger asChild>
+            <button
+              ref={setTriggerRef}
+              id={triggerId}
+              type="button"
+              role="combobox"
+              aria-expanded={open}
+              aria-controls={listId}
+              aria-haspopup="listbox"
+              aria-label={ariaLabel}
+              aria-labelledby={ariaLabelledby}
+              aria-describedby={ariaDescribedby}
+              aria-invalid={invalid ? true : undefined}
+              disabled={disabled}
+              className="flex min-h-8 min-w-24 flex-1 items-center gap-2 text-left outline-none disabled:cursor-not-allowed"
+              onKeyDown={(event) => {
+                if ((event.key === 'ArrowDown' || event.key === 'Enter') && !open) {
+                  event.preventDefault();
+                  setOpen(true);
+                } else if (
+                  event.key === 'Backspace' &&
+                  props.multi &&
+                  props.value.length > 0 &&
+                  !open
+                ) {
+                  props.onValueChange(props.value.slice(0, -1));
+                }
+              }}
+            >
+              {triggerContent}
+              {/* Positioned against the box so it stays at the right edge, yet clicks still open. */}
+              <ChevronsUpDown
+                className="text-muted-foreground absolute top-1/2 right-3 size-4 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </button>
+          </PopoverTrigger>
+          {showClear ? (
+            <button
+              type="button"
+              aria-label={labels.clear}
+              onClick={() => {
+                triggerRef.current?.focus();
+                clear();
+              }}
+              className={cn(
+                smallControlClasses,
+                'absolute top-1/2 right-8 size-7 -translate-y-1/2',
+                'pointer-coarse:right-9 pointer-coarse:size-11',
+              )}
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+      </PopoverAnchor>
       <PopoverContent
         align="start"
         className={cn('w-(--radix-popover-trigger-width) min-w-56 p-0', contentClassName)}
@@ -324,6 +355,7 @@ export const Combobox = forwardRef<HTMLButtonElement, ComboboxProps>((props, ref
                       aria-selected={isSelected}
                       className={cn(
                         'relative flex min-h-9 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none',
+                        'pointer-coarse:min-h-11',
                         'data-[selected=true]:bg-muted data-[selected=true]:text-foreground',
                         'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50',
                       )}

@@ -11,6 +11,7 @@ import { useReducedMotion } from '../hooks/useReducedMotion';
 import { cn } from '../lib/cn';
 import { otpActiveIndex, otpCells, sanitizeOtp } from '../lib/otp';
 import { tw } from '../theme/classes';
+import { controlHeightClass, controlWidthClass } from '../theme/sizes';
 import { useTheme } from '../theme/ThemeProvider';
 import { Field, type FieldProps } from './Field';
 import { Text } from './Text';
@@ -29,7 +30,12 @@ export interface OtpInputProps extends Omit<FieldProps, 'children' | 'trailing' 
   readonly className?: string | undefined;
 }
 
-const CELL = 'h-13 w-11 items-center justify-center rounded-lg border';
+/** Cells are lg-control tall (52pt) and md-control wide (44pt): the row clears the touch target. */
+const CELL = cn(
+  controlHeightClass.lg,
+  controlWidthClass.md,
+  'items-center justify-center rounded-lg border',
+);
 
 /**
  * One hidden `TextInput` (so SMS autofill and paste work) rendered as a row of cells. An error

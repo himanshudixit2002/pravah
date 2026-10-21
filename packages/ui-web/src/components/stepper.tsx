@@ -96,6 +96,19 @@ export const Stepper = forwardRef<HTMLOListElement, StepperProps>(
               )}
             </span>
           );
+          // The indicator is decorative, so a clickable step names its button after the step.
+          const stepButton = (
+            <button
+              type="button"
+              aria-label={
+                typeof step.title === 'string' ? step.title : labels.step(index + 1, steps.length)
+              }
+              className="focus-visible:ring-ring rounded-full outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              onClick={() => onStepClick?.(index)}
+            >
+              {indicator}
+            </button>
+          );
           const text = (
             <span className={cn('grid gap-0.5', vertical ? 'pb-8' : 'mt-2 text-center')}>
               <span
@@ -144,17 +157,7 @@ export const Stepper = forwardRef<HTMLOListElement, StepperProps>(
             >
               {vertical ? (
                 <>
-                  {clickable ? (
-                    <button
-                      type="button"
-                      className="focus-visible:ring-ring rounded-full outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                      onClick={() => onStepClick?.(index)}
-                    >
-                      {indicator}
-                    </button>
-                  ) : (
-                    indicator
-                  )}
+                  {clickable ? stepButton : indicator}
                   {connector}
                   {text}
                 </>
@@ -172,17 +175,7 @@ export const Stepper = forwardRef<HTMLOListElement, StepperProps>(
                             : 'bg-border',
                       )}
                     />
-                    {clickable ? (
-                      <button
-                        type="button"
-                        className="focus-visible:ring-ring rounded-full outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                        onClick={() => onStepClick?.(index)}
-                      >
-                        {indicator}
-                      </button>
-                    ) : (
-                      indicator
-                    )}
+                    {clickable ? stepButton : indicator}
                     <span
                       aria-hidden="true"
                       className={cn(

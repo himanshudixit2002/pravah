@@ -85,3 +85,37 @@ export function minorUnitsToMoneyDraft(minor: string | null, minorUnits: number)
   if (fraction !== null && /^0+$/.test(fraction)) return { integer, fraction: null };
   return { integer, fraction };
 }
+
+/**
+ * Keeps what a plain number field accepts while typing: digits, one leading minus (when negatives
+ * are allowed) and one decimal point followed by at most `precision` digits. Grouping commas and
+ * anything else are dropped.
+ */
+export function sanitizeNumberDraft(
+  raw: string,
+  precision: number,
+  allowNegative: boolean,
+): string {
+  let draft = '';
+  let seenPoint = false;
+  for (const char of raw) {
+    if (char >= '0' && char <= '9') {
+      draft += char;
+    } else if (char === '-' && allowNegative && draft === '') {
+      draft += char;
+    } else if (char === '.' && precision > 0 && !seenPoint) {
+      seenPoint = true;
+      draft += char;
+    }
+  }
+  if (!seenPoint) return draft;
+  const [integer = '', fraction = ''] = draft.split('.');
+  return `${integer}.${fraction.slice(0, precision)}`;
+}
+
+/** The number a draft spells, or `null` while it is incomplete ("", "-", ".", "-."). */
+export function parseNumberDraft(draft: string): number | null {
+  if (!/\d/.test(draft)) return null;
+  const parsed = Number(draft);
+  return Number.isFinite(parsed) ? parsed : null;
+}

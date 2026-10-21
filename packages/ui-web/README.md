@@ -90,8 +90,15 @@ Render each state twice, once inside a `.dark` container, to review both themes 
 ## Accessibility
 
 - Radix primitives for focus management, roving tabindex and ARIA; focus-visible rings use the
-  `ring` token; interactive targets are at least 44px on touch (`min-h-11` on inputs/buttons `lg`,
-  44px rows in checkbox/radio/switch labels).
+  `ring` token.
+- 44px targets on touch: on coarse pointers (`pointer-coarse:` variants) buttons, inputs, select
+  and combobox triggers, menu/select/command items, calendar days and the number-input steppers
+  grow to at least 44px (`src/lib/touch-target.ts`); `lg` sizes and the labelled checkbox/radio/
+  switch rows are 44px everywhere. Small overlay controls (chip remove, toast close, slider thumb)
+  keep their visual size and extend their hit area to 44px with a pseudo-element (`touchHalo`).
+  On fine pointers the defaults stay compact (`md` 40px, `sm` 32px).
+- `Calendar` moves real DOM focus with the arrow keys (roving tabindex, `role="row"` weeks), and
+  `NumberInput` keeps partial input such as `1.` or `-` while typing, normalising on blur.
 - Charts render a visually hidden data table; counters and toasts are polite live regions; the
   spin wheel and live draw announce results assertively.
 - `ScratchCard` and `VoucherCard` have keyboard equivalents (a Reveal button, a flip button with

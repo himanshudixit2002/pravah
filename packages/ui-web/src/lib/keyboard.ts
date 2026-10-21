@@ -4,29 +4,39 @@ export function isApplePlatform(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
-const KEY_GLYPHS: Readonly<Record<string, string>> = {
-  mod: isApplePlatform() ? '⌘' : 'Ctrl',
-  meta: '⌘',
-  cmd: '⌘',
-  ctrl: 'Ctrl',
-  alt: isApplePlatform() ? '⌥' : 'Alt',
-  shift: '⇧',
-  enter: '↵',
-  escape: 'Esc',
-  esc: 'Esc',
-  backspace: '⌫',
-  arrowup: '↑',
-  arrowdown: '↓',
-  arrowleft: '←',
-  arrowright: '→',
-};
+function glyphsFor(apple: boolean): Readonly<Record<string, string>> {
+  return {
+    mod: apple ? '⌘' : 'Ctrl',
+    meta: '⌘',
+    cmd: '⌘',
+    ctrl: 'Ctrl',
+    alt: apple ? '⌥' : 'Alt',
+    shift: '⇧',
+    enter: '↵',
+    escape: 'Esc',
+    esc: 'Esc',
+    backspace: '⌫',
+    arrowup: '↑',
+    arrowdown: '↓',
+    arrowleft: '←',
+    arrowright: '→',
+  };
+}
 
-export function shortcutKeys(shortcut: string): string[] {
+const APPLE_GLYPHS = glyphsFor(true);
+const OTHER_GLYPHS = glyphsFor(false);
+
+/**
+ * Splits a "mod+k" shortcut into key caps. The platform is read when called, not when the module
+ * loads; pass `apple` explicitly to render for a known platform (the server renders non-Apple).
+ */
+export function shortcutKeys(shortcut: string, apple: boolean = isApplePlatform()): string[] {
+  const glyphs = apple ? APPLE_GLYPHS : OTHER_GLYPHS;
   return shortcut
     .split('+')
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part) => KEY_GLYPHS[part.toLowerCase()] ?? part.toUpperCase());
+    .map((part) => glyphs[part.toLowerCase()] ?? part.toUpperCase());
 }
 
 /** `true` when a keydown matches a "mod+k"-style shortcut. */

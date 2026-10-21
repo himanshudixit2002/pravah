@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import type { HapticKind } from '../hooks/useHaptics';
 import { cn } from '../lib/cn';
 import { tw } from '../theme/classes';
+import { controlHeight, controlHeightClass, controlWidthClass, touchSlop } from '../theme/sizes';
 import { PressableScale, type PressableScaleProps } from './PressableScale';
 import { Spinner } from './Spinner';
 
@@ -18,12 +19,10 @@ const VARIANTS: Record<IconButtonVariant, string> = {
 };
 
 const SIZES: Record<IconButtonSize, { readonly box: string; readonly px: number }> = {
-  sm: { box: 'h-9 w-9 rounded-md', px: 36 },
-  md: { box: 'h-11 w-11 rounded-lg', px: 44 },
-  lg: { box: 'h-13 w-13 rounded-xl', px: 52 },
+  sm: { box: cn(controlHeightClass.sm, controlWidthClass.sm, 'rounded-md'), px: controlHeight.sm },
+  md: { box: cn(controlHeightClass.md, controlWidthClass.md, 'rounded-lg'), px: controlHeight.md },
+  lg: { box: cn(controlHeightClass.lg, controlWidthClass.lg, 'rounded-xl'), px: controlHeight.lg },
 };
-
-const MIN_TARGET = 44;
 
 export interface IconButtonProps extends Omit<
   PressableScaleProps,
@@ -64,7 +63,7 @@ export function IconButton({
       disabled={inactive}
       haptic={haptic}
       scaleTo={0.9}
-      hitSlop={hitSlop ?? (sizing.px < MIN_TARGET ? (MIN_TARGET - sizing.px) / 2 : undefined)}
+      hitSlop={hitSlop ?? touchSlop(sizing.px)}
       containerStyle={{ alignSelf: 'flex-start' }}
       className={cn(
         'items-center justify-center',

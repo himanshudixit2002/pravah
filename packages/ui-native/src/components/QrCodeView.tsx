@@ -1,3 +1,4 @@
+import { palette } from '@pravah/design-tokens';
 import { Canvas, Fill, FitBox, Path, rect } from '@shopify/react-native-skia';
 import { useMemo, type ReactNode } from 'react';
 import { View, type ViewProps } from 'react-native';
@@ -52,7 +53,8 @@ export function QrCodeView(props: QrCodeViewProps) {
   const path = props.modules ? qrModulesToPath(props.modules) : props.path;
   const viewBox = props.modules ? qrModuleCount(props.modules) : props.viewBox;
   const fg = color ?? theme.colors.foreground;
-  const bg = backgroundColor ?? '#ffffff';
+  // Light in dark mode too: scanners expect dark modules on a light field.
+  const bg = backgroundColor ?? palette.stone[0];
   const inner = size - quietZone * 2 * (size / Math.max(1, viewBox + quietZone * 2));
   const offset = (size - inner) / 2;
   const src = useMemo(() => rect(0, 0, Math.max(1, viewBox), Math.max(1, viewBox)), [viewBox]);

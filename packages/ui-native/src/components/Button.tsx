@@ -3,6 +3,7 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import type { HapticKind } from '../hooks/useHaptics';
 import { cn } from '../lib/cn';
 import { tw } from '../theme/classes';
+import { controlHeight, controlHeightClass, touchSlop } from '../theme/sizes';
 import { PressableScale, type PressableScaleProps } from './PressableScale';
 import { Spinner, type SpinnerTone } from './Spinner';
 import { Text, type TextTone } from './Text';
@@ -35,13 +36,22 @@ const SIZES: Record<
   ButtonSize,
   { readonly container: string; readonly text: 'label' | 'body' | 'h4'; readonly height: number }
 > = {
-  sm: { container: 'h-9 px-3 rounded-md gap-1.5', text: 'label', height: 36 },
-  md: { container: 'h-11 px-4 rounded-lg gap-2', text: 'body', height: 44 },
-  lg: { container: 'h-13 px-5 rounded-xl gap-2', text: 'h4', height: 52 },
+  sm: {
+    container: cn(controlHeightClass.sm, 'gap-1.5 rounded-md px-3'),
+    text: 'label',
+    height: controlHeight.sm,
+  },
+  md: {
+    container: cn(controlHeightClass.md, 'gap-2 rounded-lg px-4'),
+    text: 'body',
+    height: controlHeight.md,
+  },
+  lg: {
+    container: cn(controlHeightClass.lg, 'gap-2 rounded-xl px-5'),
+    text: 'h4',
+    height: controlHeight.lg,
+  },
 };
-
-/** Minimum touch target per platform guidance; smaller buttons get hit slop to reach it. */
-const MIN_TARGET = 44;
 
 export interface ButtonProps extends Omit<
   PressableScaleProps,
@@ -85,8 +95,7 @@ export function Button({
   const styles = VARIANTS[variant];
   const sizing = SIZES[size];
   const inactive = disabled || loading;
-  const slop =
-    hitSlop ?? (sizing.height < MIN_TARGET ? (MIN_TARGET - sizing.height) / 2 : undefined);
+  const slop = hitSlop ?? touchSlop(sizing.height);
 
   return (
     <PressableScale

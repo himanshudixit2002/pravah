@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 import { Pressable, View, type AccessibilityActionEvent, type ViewProps } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { useHaptics } from '../hooks/useHaptics';
-import { clampRating, ratingFromPosition, starFill } from '../lib/rating';
+import { clampRating, ratingFromPosition, ratingValueText, starFill } from '../lib/rating';
 import { cn } from '../lib/cn';
 import { useTheme } from '../theme/ThemeProvider';
 import { Text } from './Text';
@@ -22,6 +22,8 @@ export interface RatingProps extends ViewProps {
   /** Show "4.5" next to the stars. */
   readonly showValue?: boolean;
   readonly accessibilityLabel?: string;
+  /** Screen-reader value, "3 of 5" by default; pass a localised formatter. */
+  readonly accessibilityValueText?: (current: number, count: number) => string;
   readonly disabled?: boolean;
 }
 
@@ -38,6 +40,7 @@ export function Rating({
   allowHalf = false,
   showValue = false,
   accessibilityLabel = 'Rating',
+  accessibilityValueText = ratingValueText,
   disabled = false,
   className,
   ...rest
@@ -76,7 +79,12 @@ export function Rating({
       accessible
       accessibilityRole={interactive ? 'adjustable' : 'image'}
       accessibilityLabel={accessibilityLabel}
-      accessibilityValue={{ min: 0, max: count, now: current, text: `${current} of ${count}` }}
+      accessibilityValue={{
+        min: 0,
+        max: count,
+        now: current,
+        text: accessibilityValueText(current, count),
+      }}
       accessibilityActions={
         interactive ? [{ name: 'increment' }, { name: 'decrement' }] : undefined
       }

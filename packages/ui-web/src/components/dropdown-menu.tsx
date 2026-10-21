@@ -25,6 +25,7 @@ export const menuContentClasses = cn(
 
 export const menuItemClasses = cn(
   'relative flex min-h-9 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none',
+  'pointer-coarse:min-h-11',
   'duration-fast transition-colors',
   'data-highlighted:bg-muted data-highlighted:text-foreground',
   'data-disabled:pointer-events-none data-disabled:opacity-50',

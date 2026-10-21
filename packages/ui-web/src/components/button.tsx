@@ -29,12 +29,14 @@ export const buttonVariants = cva(
         link: 'text-primary underline-offset-4 hover:underline active:scale-100',
         accent: 'bg-accent text-accent-foreground hover:bg-accent/90 shadow-xs',
       },
+      // Every size reaches the 44px touch target on coarse pointers; `lg` has it everywhere.
       size: {
-        sm: 'h-8 min-h-8 px-3 text-xs [&_svg:not([class*=size-])]:size-3.5',
-        md: 'h-10 min-h-10 px-4 py-2',
+        sm: 'h-8 min-h-8 px-3 text-xs pointer-coarse:min-h-11 [&_svg:not([class*=size-])]:size-3.5',
+        md: 'h-10 min-h-10 px-4 py-2 pointer-coarse:min-h-11',
         lg: 'h-11 min-h-11 px-6 text-base',
-        icon: 'size-10 min-h-10',
-        'icon-sm': 'size-8 min-h-8 [&_svg:not([class*=size-])]:size-3.5',
+        icon: 'size-10 min-h-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11',
+        'icon-sm':
+          'size-8 min-h-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg:not([class*=size-])]:size-3.5',
         'icon-lg': 'size-11 min-h-11 [&_svg:not([class*=size-])]:size-5',
       },
       fullWidth: { true: 'w-full' },

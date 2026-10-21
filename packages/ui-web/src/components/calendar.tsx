@@ -1,6 +1,14 @@
 'use client';
 
-import { forwardRef, useId, useState, type HTMLAttributes, type KeyboardEvent } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type HTMLAttributes,
+  type KeyboardEvent,
+} from 'react';
 import {
   addDays,
   addMonths,
@@ -12,7 +20,6 @@ import {
   isBefore,
   isSameDay,
   isSameMonth,
-  isToday,
   isWithinInterval,
   startOfDay,
   startOfMonth,
@@ -90,9 +97,20 @@ function initialMonth(props: CalendarProps, today: Date): Date {
   return startOfMonth(selected ?? today);
 }
 
+function dayKey(date: Date): string {
+  return format(date, 'yyyy-MM-dd');
+}
+
+function chunkWeeks(days: Date[]): Date[][] {
+  const weeks: Date[][] = [];
+  for (let index = 0; index < days.length; index += 7) weeks.push(days.slice(index, index + 7));
+  return weeks;
+}
+
 /**
  * Month grid with full keyboard navigation (arrows, Home/End, PageUp/PageDown) and single or range
- * selection. No extra dependency: date-fns only.
+ * selection. Navigation moves real DOM focus between day buttons (roving tabindex), so the focus
+ * ring and the screen reader follow the keyboard. No extra dependency: date-fns only.
  */
 export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) => {
   const {
@@ -124,10 +142,30 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) =
   };
   const [focused, setFocused] = useState<Date>(() => {
     const selected = props.mode === 'range' ? props.value.from : props.value;
-    return selected ?? today;
+    return startOfDay(selected ?? today);
   });
   const [hovered, setHovered] = useState<Date | null>(null);
   const gridId = useId();
+  const dayButtons = useRef(new Map<string, HTMLButtonElement>());
+  const focusRequested = useRef(false);
+
+  const isVisible = (date: Date) =>
+    Array.from({ length: numberOfMonths }, (_, index) => addMonths(month, index)).some((shown) =>
+      isSameMonth(date, shown),
+    );
+  // The roving tabindex always sits on a rendered day: the focused one, or the first of the month
+  // after the month changed through the buttons or from outside.
+  const activeDay = isVisible(focused) ? focused : month;
+
+  // A keyboard move into another month can only focus its button once that month has rendered.
+  useEffect(() => {
+    if (!focusRequested.current) return;
+    const button = dayButtons.current.get(dayKey(focused));
+    if (button) {
+      focusRequested.current = false;
+      button.focus();
+    }
+  });
 
   const selectDate = (date: Date) => {
     if (isDisabled(date, props)) return;
@@ -145,26 +183,28 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) =
     }
   };
 
-  const moveFocus = (next: Date) => {
+  const moveFocus = (target: Date) => {
+    const next = startOfDay(target);
     setFocused(next);
-    if (
-      !isSameMonth(next, month) &&
-      !(numberOfMonths === 2 && isSameMonth(next, addMonths(month, 1)))
-    ) {
-      setMonth(next);
+    const button = dayButtons.current.get(dayKey(next));
+    if (button) {
+      button.focus();
+      return;
     }
+    focusRequested.current = true;
+    if (!isVisible(next)) setMonth(next);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const handlers: Record<string, () => Date> = {
-      ArrowLeft: () => addDays(focused, -1),
-      ArrowRight: () => addDays(focused, 1),
-      ArrowUp: () => addDays(focused, -7),
-      ArrowDown: () => addDays(focused, 7),
-      Home: () => startOfWeek(focused, { weekStartsOn }),
-      End: () => endOfWeek(focused, { weekStartsOn }),
-      PageUp: () => (event.shiftKey ? addMonths(focused, -12) : addMonths(focused, -1)),
-      PageDown: () => (event.shiftKey ? addMonths(focused, 12) : addMonths(focused, 1)),
+      ArrowLeft: () => addDays(activeDay, -1),
+      ArrowRight: () => addDays(activeDay, 1),
+      ArrowUp: () => addDays(activeDay, -7),
+      ArrowDown: () => addDays(activeDay, 7),
+      Home: () => startOfWeek(activeDay, { weekStartsOn }),
+      End: () => endOfWeek(activeDay, { weekStartsOn }),
+      PageUp: () => addMonths(activeDay, event.shiftKey ? -12 : -1),
+      PageDown: () => addMonths(activeDay, event.shiftKey ? 12 : 1),
     };
     const handler = handlers[event.key];
     if (handler) {
@@ -172,9 +212,10 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) =
       moveFocus(handler());
       return;
     }
-    if (event.key === 'Enter' || event.key === ' ') {
+    // Day buttons activate natively on Enter/Space; this only covers the grid container itself.
+    if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) {
       event.preventDefault();
-      selectDate(focused);
+      selectDate(activeDay);
     }
   };
 
@@ -188,8 +229,8 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) =
   const renderMonth = (monthDate: Date, index: number) => {
     const start = startOfWeek(startOfMonth(monthDate), { weekStartsOn });
     const end = endOfWeek(endOfMonth(monthDate), { weekStartsOn });
-    const days = eachDayOfInterval({ start, end });
-    const weekdays = days.slice(0, 7);
+    const weeks = chunkWeeks(eachDayOfInterval({ start, end }));
+    const weekdays = weeks[0] ?? [];
     return (
       <div
         key={index}
@@ -220,72 +261,92 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>((props, ref) =
             </span>
           ))}
         </div>
-        <div className="grid grid-cols-7 gap-y-0.5">
-          {days.map((date) => {
-            const outside = !isSameMonth(date, monthDate);
-            const disabled = isDisabled(date, props);
-            const selectedSingle =
-              props.mode !== 'range' && props.value !== null && isSameDay(props.value, date);
-            const range = props.mode === 'range' ? props.value : null;
-            const isFrom = range?.from ? isSameDay(range.from, date) : false;
-            const isTo = range?.to ? isSameDay(range.to, date) : false;
-            const inRange =
-              range?.from && range.to
-                ? isWithinInterval(date, {
-                    start: startOfDay(range.from),
-                    end: startOfDay(range.to),
-                  })
-                : rangePreview?.from && rangePreview.to
-                  ? isWithinInterval(date, {
-                      start: startOfDay(rangePreview.from),
-                      end: startOfDay(rangePreview.to),
-                    })
-                  : false;
-            const selected = selectedSingle || isFrom || isTo;
-            const isFocused = isSameDay(focused, date);
-            return (
-              <div
-                key={date.toISOString()}
-                role="gridcell"
-                aria-selected={selected || undefined}
-                className={cn(
-                  'relative flex justify-center py-px',
-                  inRange && !outside && 'bg-primary/10',
-                  inRange && isFrom && 'rounded-l-full',
-                  inRange && isTo && 'rounded-r-full',
-                )}
-              >
-                <button
-                  type="button"
-                  tabIndex={isFocused ? 0 : -1}
-                  disabled={disabled}
-                  aria-label={labels.day(date)}
-                  aria-pressed={selected}
-                  aria-current={isToday(date) ? 'date' : undefined}
-                  data-outside={outside ? '' : undefined}
-                  onClick={() => {
-                    setFocused(date);
-                    selectDate(date);
-                  }}
-                  onMouseEnter={() => setHovered(date)}
-                  onMouseLeave={() => setHovered(null)}
-                  onFocus={() => setFocused(date)}
-                  className={cn(
-                    'flex size-9 items-center justify-center rounded-full text-sm tabular-nums',
-                    'duration-fast ease-standard transition-[background-color,color,transform]',
-                    'focus-visible:ring-ring outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
-                    'hover:bg-muted active:scale-95 motion-reduce:active:scale-100',
-                    outside && 'text-muted-foreground/50',
-                    isToday(date) && !selected && 'text-primary font-semibold',
-                    selected && 'bg-primary text-primary-foreground hover:bg-primary shadow-sm',
-                    disabled && 'pointer-events-none opacity-30',
-                  )}
-                >
-                  {format(date, 'd')}
-                </button>
-              </div>
-            );
-          })}
+        <div className="flex flex-col gap-y-0.5">
+          {weeks.map((week) => (
+            <div key={dayKey(week[0] ?? monthDate)} role="row" className="grid grid-cols-7">
+              {week.map((date) => {
+                const key = dayKey(date);
+                const outside = !isSameMonth(date, monthDate);
+                const disabled = isDisabled(date, props);
+                const selectedSingle =
+                  props.mode !== 'range' && props.value !== null && isSameDay(props.value, date);
+                const range = props.mode === 'range' ? props.value : null;
+                const isFrom = range?.from ? isSameDay(range.from, date) : false;
+                const isTo = range?.to ? isSameDay(range.to, date) : false;
+                const inRange =
+                  range?.from && range.to
+                    ? isWithinInterval(date, {
+                        start: startOfDay(range.from),
+                        end: startOfDay(range.to),
+                      })
+                    : rangePreview?.from && rangePreview.to
+                      ? isWithinInterval(date, {
+                          start: startOfDay(rangePreview.from),
+                          end: startOfDay(rangePreview.to),
+                        })
+                      : false;
+                const selected = selectedSingle || isFrom || isTo;
+                const isCurrent = isSameDay(date, today);
+                // Outside days of one grid may be inside days of the next; only the inside copy
+                // takes the roving tabindex and receives programmatic focus.
+                const isFocused = !outside && isSameDay(activeDay, date);
+                return (
+                  <div
+                    key={key}
+                    role="gridcell"
+                    aria-selected={selected || undefined}
+                    className={cn(
+                      'relative flex justify-center py-px',
+                      inRange && !outside && 'bg-primary/10',
+                      inRange && isFrom && 'rounded-l-full',
+                      inRange && isTo && 'rounded-r-full',
+                    )}
+                  >
+                    <button
+                      ref={
+                        outside
+                          ? undefined
+                          : (node) => {
+                              if (node) dayButtons.current.set(key, node);
+                              else dayButtons.current.delete(key);
+                            }
+                      }
+                      type="button"
+                      tabIndex={isFocused ? 0 : -1}
+                      aria-disabled={disabled || undefined}
+                      aria-label={labels.day(date)}
+                      aria-pressed={selected}
+                      aria-current={isCurrent ? 'date' : undefined}
+                      data-outside={outside ? '' : undefined}
+                      onClick={() => {
+                        if (disabled) return;
+                        setFocused(date);
+                        selectDate(date);
+                      }}
+                      onMouseEnter={() => setHovered(date)}
+                      onMouseLeave={() => setHovered(null)}
+                      onFocus={() => {
+                        if (!isSameDay(focused, date)) setFocused(date);
+                      }}
+                      className={cn(
+                        'flex size-9 items-center justify-center rounded-full text-sm tabular-nums',
+                        'pointer-coarse:size-11',
+                        'duration-fast ease-standard transition-[background-color,color,transform]',
+                        'focus-visible:ring-ring outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+                        'hover:bg-muted active:scale-95 motion-reduce:active:scale-100',
+                        outside && 'text-muted-foreground/50',
+                        isCurrent && !selected && 'text-primary font-semibold',
+                        selected && 'bg-primary text-primary-foreground hover:bg-primary shadow-sm',
+                        disabled && 'pointer-events-none opacity-30',
+                      )}
+                    >
+                      {format(date, 'd')}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </div>
     );

@@ -31,8 +31,8 @@ export const SelectTrigger = forwardRef<
       'aria-invalid:border-destructive aria-invalid:focus-visible:ring-destructive/30',
       '[&>span]:line-clamp-1 [&>span]:text-left',
       'dark:bg-card',
-      size === 'sm' && 'h-8 min-h-8 text-xs',
-      size === 'md' && 'h-10 min-h-10',
+      size === 'sm' && 'h-8 min-h-8 text-xs pointer-coarse:min-h-11',
+      size === 'md' && 'h-10 min-h-10 pointer-coarse:min-h-11',
       size === 'lg' && 'h-11 min-h-11 text-base',
       className,
     )}
@@ -132,6 +132,7 @@ export const SelectItem = forwardRef<
     ref={ref}
     className={cn(
       'relative flex min-h-9 w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-sm outline-none select-none',
+      'pointer-coarse:min-h-11',
       'duration-fast transition-colors',
       'data-highlighted:bg-muted data-highlighted:text-foreground',
       'data-disabled:pointer-events-none data-disabled:opacity-50',

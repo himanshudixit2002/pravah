@@ -1,3 +1,4 @@
+import { palette } from '@pravah/design-tokens';
 import { useEffect, useMemo, type ReactNode } from 'react';
 import {
   AccessibilityInfo,
@@ -27,10 +28,14 @@ import { useKeyboard } from '../hooks/useKeyboard';
 import { CLOSE_SNAP, resolveSnapHeights, resolveSnapTarget } from '../lib/bottom-sheet';
 import { clamp } from '../lib/math';
 import { cn } from '../lib/cn';
+import { withAlpha } from '../lib/color';
 import { tw } from '../theme/classes';
 import { useTheme } from '../theme/ThemeProvider';
 import { durations, easings, springs } from '../theme/motion';
 import { Text } from './Text';
+
+/** stone-950 at 50%: dims both modes without dropping to pure black. */
+const BACKDROP = withAlpha(palette.stone[950], 0.5);
 
 export interface BottomSheetProps {
   readonly open: boolean;
@@ -222,10 +227,7 @@ export function BottomSheet({
     >
       <GestureHandlerRootView style={{ flex: 1 }}>
         <Animated.View
-          style={[
-            { position: 'absolute', inset: 0, backgroundColor: 'rgba(15, 13, 12, 0.5)' },
-            backdropStyle,
-          ]}
+          style={[{ position: 'absolute', inset: 0, backgroundColor: BACKDROP }, backdropStyle]}
         >
           <Pressable
             accessibilityRole="button"

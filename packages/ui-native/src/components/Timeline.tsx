@@ -98,7 +98,9 @@ function TimelineRow({
           {item.status === 'error' ? (
             <CloseIcon size={9} color={theme.colors.destructiveForeground} />
           ) : null}
-          {item.status === 'active' ? <ActivePulse color={color} /> : null}
+          {item.status === 'active' ? (
+            <ActivePulse color={color} coreColor={theme.colors.primaryForeground} />
+          ) : null}
         </View>
         {last ? null : (
           <View
@@ -135,7 +137,14 @@ function TimelineRow({
   );
 }
 
-function ActivePulse({ color }: { readonly color: string }) {
+function ActivePulse({
+  color,
+  coreColor,
+}: {
+  readonly color: string;
+  /** The still centre of the pulse: the foreground token paired with `color`. */
+  readonly coreColor: string;
+}) {
   const reduced = useReducedMotion();
   const progress = useSharedValue(0);
   useEffect(() => {
@@ -165,7 +174,7 @@ function ActivePulse({ color }: { readonly color: string }) {
           ]}
         />
       )}
-      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#ffffff' }} />
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: coreColor }} />
     </>
   );
 }

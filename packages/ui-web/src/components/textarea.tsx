@@ -1,6 +1,6 @@
 'use client';
 
-import { forwardRef, type TextareaHTMLAttributes } from 'react';
+import { forwardRef, useState, type ChangeEvent, type TextareaHTMLAttributes } from 'react';
 import { cn } from '../lib/cn';
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
@@ -11,13 +11,35 @@ export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElemen
   showCount?: boolean | undefined;
 }
 
+function lengthOf(value: TextareaProps['value']): number | null {
+  if (typeof value === 'string') return value.length;
+  if (typeof value === 'number') return String(value).length;
+  if (Array.isArray(value)) return value.join(',').length;
+  return null;
+}
+
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
   (
-    { className, invalid, autoResize, showCount, maxLength, value, defaultValue, ...props },
+    {
+      className,
+      invalid,
+      autoResize,
+      showCount,
+      maxLength,
+      value,
+      defaultValue,
+      onChange,
+      ...props
+    },
     ref,
   ) => {
-    const current =
-      typeof value === 'string' ? value : typeof defaultValue === 'string' ? defaultValue : '';
+    // Uncontrolled usage keeps its own count; controlled usage reads it from `value`.
+    const [typedLength, setTypedLength] = useState(() => lengthOf(defaultValue) ?? 0);
+    const length = lengthOf(value) ?? typedLength;
+    const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+      if (value === undefined) setTypedLength(event.target.value.length);
+      onChange?.(event);
+    };
     const textarea = (
       <textarea
         ref={ref}
@@ -36,18 +58,21 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
         maxLength={maxLength}
         value={value}
         defaultValue={defaultValue}
+        onChange={handleChange}
         {...props}
       />
     );
     if (!showCount || maxLength === undefined) return textarea;
+    // Announce only when the limit is close, not on every keystroke.
+    const nearLimit = maxLength - length <= Math.max(5, Math.ceil(maxLength / 10));
     return (
       <div className="relative">
         {textarea}
         <span
           className="text-2xs text-muted-foreground pointer-events-none absolute right-2 bottom-1.5 tabular-nums"
-          aria-live="polite"
+          aria-live={nearLimit ? 'polite' : 'off'}
         >
-          {current.length} / {maxLength}
+          {length} / {maxLength}
         </span>
       </div>
     );

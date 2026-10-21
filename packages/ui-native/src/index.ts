@@ -16,6 +16,15 @@ export {
 export { durations, easings, springs, staggers, timing } from './theme/motion';
 export { tw } from './theme/classes';
 export {
+  MIN_TOUCH_TARGET,
+  controlHeight,
+  controlHeightClass,
+  controlWidthClass,
+  sizeClassToPx,
+  touchSlop,
+  type ControlSize,
+} from './theme/sizes';
+export {
   THEME_PREFERENCES,
   invertThemeMode,
   isThemePreference,
@@ -201,3 +210,5 @@ export {
 } from './lib/scratch';
 export { clamp, lerp, normalizeDegrees, roundToStep, toRadians } from './lib/math';
 export { initials, stableBucket } from './lib/avatar';
+export { withAlpha } from './lib/color';
+export { clampRating, ratingFromPosition, ratingValueText, starFill } from './lib/rating';

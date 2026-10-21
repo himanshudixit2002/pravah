@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampRating, ratingFromPosition, starFill } from './rating';
+import { clampRating, ratingFromPosition, ratingValueText, starFill } from './rating';
 
 describe('rating', () => {
   it('maps touch position to stars', () => {
@@ -18,5 +18,10 @@ describe('rating', () => {
     expect(starFill(0, 2.5)).toBe(1);
     expect(starFill(2, 2.5)).toBe(0.5);
     expect(starFill(3, 2.5)).toBe(0);
+  });
+  it('formats the default screen-reader value', () => {
+    expect(ratingValueText(3, 5)).toBe('3 of 5');
+    expect(ratingValueText(3.5, 5)).toBe('3.5 of 5');
+    expect(ratingValueText(0, 10)).toBe('0 of 10');
   });
 });

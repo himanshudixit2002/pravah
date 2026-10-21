@@ -17,6 +17,10 @@ haptics on key actions. Consumed just-in-time from `src/index.ts` (nothing is pr
    OS reduce-motion setting.
 4. `react-native-worklets` is a transitive requirement of Reanimated 4 and is imported directly
    (`scheduleOnRN`); keep it in the app's dependencies.
+5. Shared element transitions (`SharedElementImage` with a `sharedTransitionTag`) are off by
+   default in Reanimated 4. Turn them on in the app's `package.json` and rebuild the native app:
+   `"reanimated": { "staticFeatureFlags": { "ENABLE_SHARED_ELEMENT_TRANSITIONS": true } }`. Until
+   then the component plays its fade-and-scale entrance instead of silently doing nothing.
 
 ```tsx
 import { Button, SafeScreen, ThemeProvider, ToastProvider, useToast } from '@pravah/ui-native';
@@ -54,8 +58,9 @@ function Home() {
   `QrCodeView`, `SafeScreen`.
 - **Signature motion**: `VoucherCard` (flip, shine, ribbon, countdown), `ScratchCard` (Skia foil,
   grid-based reveal threshold, accessible Reveal button), `SpinWheel` (Skia segments, server-decided
-  index, haptic ticks), `LiveDrawReveal`, `ConfettiBurst`, `SharedElementImage`, `FadeIn`,
-  `SlideIn`, `Stagger`.
+  index, haptic ticks), `LiveDrawReveal`, `ConfettiBurst`, `SharedElementImage` (native shared
+  transition when the app enables the Reanimated flag, fade/scale otherwise), `FadeIn`, `SlideIn`,
+  `Stagger`.
 - **Hooks**: `useHaptics`, `useKeyboard`, `useDebounce`/`useDebouncedCallback`,
   `useReducedMotion`.
 - **Pure helpers** (unit-tested): countdown math, spin-wheel target angle, scratch coverage,
@@ -77,7 +82,12 @@ function Home() {
   for smaller visuals); font scaling stays on; errors and toasts announce through live regions;
   gesture-only interactions have a button alternative (`ScratchCard`, `Rating`, `Stepper`).
 - **No hard-coded copy**: every user-facing string is a prop with an English default; the app
-  passes i18next strings.
+  passes i18next strings. That includes screen-reader values (`Rating`'s `accessibilityValueText`).
+- **Tokens only, no raw colours**: surfaces and text use `theme.colors.*` or the `tw` class pairs;
+  overlays derive from palette tokens with `withAlpha` (`#rrggbbaa`). Control heights come from
+  `controlHeight` / `controlHeightClass` (36 / 44 / 52pt); 52 has no step on the spacing scale, so
+  it is an arbitrary `h-[52px]`. The sizes test pins every control class to a value that compiles,
+  since NativeWind drops unknown classes without a warning.
 - **No module-level side effects**: components register nothing on import, so they can be
   rendered in isolation by jest-expo tests in `apps/mobile`.
 

@@ -1,3 +1,4 @@
+import { palette } from '@pravah/design-tokens';
 import { useEffect } from 'react';
 import { View, type DimensionValue, type LayoutChangeEvent, type ViewProps } from 'react-native';
 import Animated, {
@@ -11,6 +12,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { cn } from '../lib/cn';
+import { withAlpha } from '../lib/color';
 import { tw } from '../theme/classes';
 import { useTheme } from '../theme/ThemeProvider';
 
@@ -23,6 +25,11 @@ export interface SkeletonProps extends ViewProps {
 }
 
 const SHIMMER_MS = 1400;
+/** The band is white light crossing the muted surface, so it stays faint in dark mode. */
+const SHIMMER = {
+  light: withAlpha(palette.stone[0], 0.6),
+  dark: withAlpha(palette.stone[0], 0.08),
+};
 
 /**
  * Placeholder block with a shimmer band that slides across on the UI thread (translateX only).
@@ -79,7 +86,7 @@ export function Skeleton({
               top: 0,
               bottom: 0,
               width: '60%',
-              backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.6)',
+              backgroundColor: isDark ? SHIMMER.dark : SHIMMER.light,
             },
             bandStyle,
           ]}

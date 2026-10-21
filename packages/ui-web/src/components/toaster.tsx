@@ -3,6 +3,7 @@
 import { Toaster as SonnerToaster, toast, type ToasterProps as SonnerToasterProps } from 'sonner';
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/cn';
+import { touchHalo } from '../lib/touch-target';
 import { useOptionalTheme } from './theme';
 import { Spinner } from './spinner';
 
@@ -69,6 +70,8 @@ export function Toaster({
             'border-border bg-popover text-muted-foreground absolute -top-2 -left-2 flex size-6 items-center justify-center rounded-full border',
             'opacity-0 transition-opacity group-hover/toast:opacity-100 focus-visible:opacity-100',
             'focus-visible:ring-ring outline-none focus-visible:ring-2',
+            'pointer-coarse:opacity-100',
+            touchHalo,
           ),
           loader: 'flex items-center',
           ...toastOptions?.classNames,

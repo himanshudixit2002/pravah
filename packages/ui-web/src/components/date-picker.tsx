@@ -55,6 +55,9 @@ const triggerClasses = cn(
   'aria-invalid:border-destructive',
   'dark:bg-card',
 );
+/** Room for the clear button, which grows to a 44px target on touch. */
+const clearableTriggerClasses = 'pr-9 pointer-coarse:pr-12';
+const clearButtonClasses = 'absolute right-1 size-7 pointer-coarse:right-0 pointer-coarse:size-11';
 
 /** Trigger + popover calendar. The value is a `Date`; format for display and for the API at the edges. */
 export const DatePicker = forwardRef<HTMLButtonElement, DatePickerProps>(
@@ -91,7 +94,7 @@ export const DatePicker = forwardRef<HTMLButtonElement, DatePickerProps>(
               variant="outline"
               disabled={disabled}
               aria-invalid={invalid ? true : undefined}
-              className={cn(triggerClasses, clearable && value && 'pr-9')}
+              className={cn(triggerClasses, clearable && value && clearableTriggerClasses)}
               {...aria}
             >
               <CalendarDays className="text-muted-foreground" />
@@ -108,7 +111,7 @@ export const DatePicker = forwardRef<HTMLButtonElement, DatePickerProps>(
               variant="ghost"
               size="icon-sm"
               aria-label={labels.clear}
-              className="absolute right-1 size-7"
+              className={clearButtonClasses}
               onClick={() => onValueChange(null)}
             >
               <X />
@@ -182,7 +185,7 @@ export const DateRangePicker = forwardRef<HTMLButtonElement, DateRangePickerProp
               variant="outline"
               disabled={disabled}
               aria-invalid={invalid ? true : undefined}
-              className={cn(triggerClasses, hasValue && 'pr-9')}
+              className={cn(triggerClasses, hasValue && clearableTriggerClasses)}
               {...aria}
             >
               <CalendarDays className="text-muted-foreground" />
@@ -202,7 +205,7 @@ export const DateRangePicker = forwardRef<HTMLButtonElement, DateRangePickerProp
               variant="ghost"
               size="icon-sm"
               aria-label={labels.clear}
-              className="absolute right-1 size-7"
+              className={clearButtonClasses}
               onClick={() => onValueChange({ from: null, to: null })}
             >
               <X />

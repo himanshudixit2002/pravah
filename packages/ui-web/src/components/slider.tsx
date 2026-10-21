@@ -3,6 +3,7 @@
 import { forwardRef, type ComponentPropsWithoutRef, type ComponentRef } from 'react';
 import { Slider as SliderPrimitive } from 'radix-ui';
 import { cn } from '../lib/cn';
+import { touchHalo } from '../lib/touch-target';
 
 export interface SliderProps extends ComponentPropsWithoutRef<typeof SliderPrimitive.Root> {
   /** Accessible name for each thumb, in order. */
@@ -25,7 +26,9 @@ export const Slider = forwardRef<ComponentRef<typeof SliderPrimitive.Root>, Slid
         ref={ref}
         className={cn(
           'relative flex w-full touch-none items-center py-3 select-none',
-          'data-[orientation=vertical]:h-full data-[orientation=vertical]:w-auto data-[orientation=vertical]:flex-col data-[orientation=vertical]:px-3 data-[orientation=vertical]:py-0',
+          // The whole root is the pointer target; it reaches 44px tall on touch.
+          'pointer-coarse:py-5',
+          'data-[orientation=vertical]:h-full data-[orientation=vertical]:w-auto data-[orientation=vertical]:flex-col data-[orientation=vertical]:px-3 data-[orientation=vertical]:py-0 data-[orientation=vertical]:pointer-coarse:px-5',
           'data-disabled:opacity-50',
           className,
         )}
@@ -46,6 +49,7 @@ export const Slider = forwardRef<ComponentRef<typeof SliderPrimitive.Root>, Slid
               'focus-visible:ring-ring outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
               'motion-reduce:hover:scale-100',
               'data-disabled:pointer-events-none',
+              touchHalo,
             )}
           >
             {showValue ? (

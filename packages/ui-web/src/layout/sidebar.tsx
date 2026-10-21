@@ -191,9 +191,9 @@ export const Sidebar = forwardRef<HTMLElement, SidebarProps>(
       <aside
         ref={ref}
         data-collapsed={collapsed ? '' : undefined}
+        // Width is a layout property and never animates (motion rule 1): collapsing is instant.
         className={cn(
           'group/sidebar border-sidebar-border bg-sidebar text-sidebar-foreground sticky top-0 hidden h-dvh shrink-0 flex-col border-r lg:flex',
-          'duration-base ease-emphasized transition-[width] motion-reduce:transition-none',
           className,
         )}
         style={{ width: collapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH }}
@@ -292,7 +292,7 @@ export interface SidebarMenuButtonProps extends ButtonHTMLAttributes<HTMLButtonE
 
 /** Navigation entry. When the rail is collapsed only the icon shows and the label moves to a tooltip. */
 export const SidebarMenuButton = forwardRef<HTMLButtonElement, SidebarMenuButtonProps>(
-  ({ asChild, active, icon, badge, tooltip, className, children, ...props }, ref) => {
+  ({ asChild, active, icon, badge, tooltip, className, children, onClick, ...props }, ref) => {
     const { collapsed, isMobile, setOpenMobile } = useSidebar();
     const Comp = asChild ? Slot.Root : 'button';
     const button = (
@@ -311,11 +311,12 @@ export const SidebarMenuButton = forwardRef<HTMLButtonElement, SidebarMenuButton
           collapsed && !isMobile && 'justify-center px-0',
           className,
         )}
+        {...props}
+        // Composed after the spread so a consumer's navigation handler cannot replace the close.
         onClick={(event) => {
-          props.onClick?.(event);
+          onClick?.(event);
           if (isMobile) setOpenMobile(false);
         }}
-        {...props}
       >
         {icon}
         <span className={cn('flex-1 truncate', collapsed && !isMobile && 'sr-only')}>

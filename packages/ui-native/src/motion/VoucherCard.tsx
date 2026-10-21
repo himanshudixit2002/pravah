@@ -1,3 +1,4 @@
+import { palette } from '@pravah/design-tokens';
 import { useEffect, useState } from 'react';
 import {
   Pressable,
@@ -18,6 +19,7 @@ import { CountdownTimer } from '../components/CountdownTimer';
 import { Text } from '../components/Text';
 import { useHaptics } from '../hooks/useHaptics';
 import { useReducedMotion } from '../hooks/useReducedMotion';
+import { withAlpha } from '../lib/color';
 import { toEpochMs } from '../lib/countdown';
 import { useTheme } from '../theme/ThemeProvider';
 import { durations, easings } from '../theme/motion';
@@ -45,6 +47,11 @@ export interface VoucherCardProps {
   /** Matches the page background so the ticket notches look cut out. */
   readonly notchColor?: string | undefined;
   readonly accentColor?: string | undefined;
+  /**
+   * Text and stub colour on the front face. Default `theme.colors.primaryForeground`; set it
+   * together with a custom `accentColor`.
+   */
+  readonly accentForegroundColor?: string | undefined;
   readonly height?: number;
   readonly style?: StyleProp<ViewStyle> | undefined;
   readonly testID?: string | undefined;
@@ -61,6 +68,9 @@ const NOTCH = 22;
 const STUB_HEIGHT = 56;
 const FLIP_MS = 600;
 const SHINE_MS = 1100;
+/** Specular highlights stay white in both modes: they read as light crossing the surface. */
+const HIGHLIGHT = withAlpha(palette.stone[0], 0.12);
+const SHINE = palette.stone[0];
 
 /**
  * The signature voucher: a ticket with cut-out notches, a shine that sweeps across on mount and
@@ -83,6 +93,7 @@ export function VoucherCard({
   onFlip,
   notchColor,
   accentColor,
+  accentForegroundColor,
   height = 184,
   style,
   testID,
@@ -99,6 +110,9 @@ export function VoucherCard({
   const accent =
     accentColor ?? (status === 'active' ? theme.colors.primary : theme.colors.mutedForeground);
   const notch = notchColor ?? theme.colors.background;
+  const onBrand = accentForegroundColor ?? theme.colors.primaryForeground;
+  const onBrandSoft = withAlpha(onBrand, 0.85);
+  const onBrandFaint = withAlpha(onBrand, 0.75);
   const expiryMs = expiresAt === undefined ? null : toEpochMs(expiresAt);
 
   useEffect(() => {
@@ -184,7 +198,7 @@ export function VoucherCard({
             width: 180,
             height: 180,
             borderRadius: 90,
-            backgroundColor: 'rgba(255,255,255,0.12)',
+            backgroundColor: HIGHLIGHT,
           }}
         />
         <View className="flex-1 justify-between p-4" style={{ paddingBottom: STUB_HEIGHT + 12 }}>
@@ -192,7 +206,7 @@ export function VoucherCard({
             <Text
               variant="label"
               weight="semibold"
-              style={{ color: 'rgba(255,255,255,0.85)' }}
+              style={{ color: onBrandSoft }}
               numberOfLines={1}
               className="flex-1"
             >
@@ -200,7 +214,7 @@ export function VoucherCard({
             </Text>
             {expiryMs !== null && status === 'active' ? (
               <View className="items-end">
-                <Text variant="caption" style={{ color: 'rgba(255,255,255,0.75)' }}>
+                <Text variant="caption" style={{ color: onBrandFaint }}>
                   {expiresLabel}
                 </Text>
                 <CountdownTimer target={expiryMs} textVariant="label" />
@@ -210,14 +224,14 @@ export function VoucherCard({
           <View className="gap-0.5">
             <Text
               variant="h1"
-              style={{ color: '#ffffff' }}
+              style={{ color: onBrand }}
               numberOfLines={1}
               allowFontScaling={false}
             >
               {title}
             </Text>
             {subtitle ? (
-              <Text variant="bodySm" style={{ color: 'rgba(255,255,255,0.85)' }} numberOfLines={2}>
+              <Text variant="bodySm" style={{ color: onBrandSoft }} numberOfLines={2}>
                 {subtitle}
               </Text>
             ) : null}
@@ -232,7 +246,7 @@ export function VoucherCard({
             height: STUB_HEIGHT,
             borderTopWidth: 1.5,
             borderStyle: 'dashed',
-            borderColor: 'rgba(255,255,255,0.45)',
+            borderColor: withAlpha(onBrand, 0.45),
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -242,12 +256,12 @@ export function VoucherCard({
           <Text
             variant="mono"
             weight="bold"
-            style={{ color: '#ffffff', letterSpacing: 2 }}
+            style={{ color: onBrand, letterSpacing: 2 }}
             selectable
           >
             {code ?? ''}
           </Text>
-          <Text variant="caption" style={{ color: 'rgba(255,255,255,0.75)' }}>
+          <Text variant="caption" style={{ color: onBrandFaint }}>
             {terms ? termsTitle : ''}
           </Text>
         </View>
@@ -264,7 +278,7 @@ export function VoucherCard({
                 top: -20,
                 bottom: -20,
                 width: 70,
-                backgroundColor: '#ffffff',
+                backgroundColor: SHINE,
               },
               shineStyle,
             ]}
