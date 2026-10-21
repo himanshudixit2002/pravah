@@ -3,6 +3,7 @@
 #
 #   scripts/db-test.sh <module>   applies foundation + committed migrations up to the module's own, runs supabase/tests/<module>.sql
 #   scripts/db-test.sh all        applies every migration and runs every test file
+#   DB_TEST_WITH=a,b scripts/db-test.sh <module>   also applies the uncommitted migrations of modules a and b
 #
 # The script never touches the main `postgres` database, so many agents can run it concurrently.
 set -euo pipefail
@@ -35,7 +36,13 @@ else
   if [[ -z "$OWN" ]]; then echo "No migration named *_$MODULE.sql" >&2; exit 2; fi
   LAST=$(echo "$OWN" | tail -1 | xargs basename)
   # committed migrations (other modules) + this module's own working-tree files, in numeric order
-  FILES=$( (git ls-files supabase/migrations/*.sql; echo "$OWN") | sed 's#^supabase/migrations/##' | sort -u | awk -v last="$LAST" '$0 <= last')
+  # Uncommitted migrations of finished dependencies can be included explicitly:
+  #   DB_TEST_WITH=inventory,sales scripts/db-test.sh payments
+  WITH=""
+  for dep in $(echo "${DB_TEST_WITH:-}" | tr ',' ' '); do
+    WITH="$WITH $(ls supabase/migrations/*_"$dep".sql 2>/dev/null || true)"
+  done
+  FILES=$( (git ls-files supabase/migrations/*.sql; echo "$OWN"; for w in $WITH; do echo "$w"; done) | sed 's#^supabase/migrations/##' | sed '/^$/d' | sort -u | awk -v last="$LAST" '$0 <= last')
   for f in $FILES; do apply "supabase/migrations/$f"; done
   apply supabase/seed/test-helpers.sql
   TESTS="supabase/tests/$MODULE.sql"

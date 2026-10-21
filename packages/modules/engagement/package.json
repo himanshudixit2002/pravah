@@ -16,8 +16,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@pravah/customers": "workspace:*",
     "@pravah/events": "workspace:*",
+    "@pravah/inventory": "workspace:*",
     "@pravah/kernel": "workspace:*",
+    "@pravah/platform-admin": "workspace:*",
+    "@pravah/rewards": "workspace:*",
+    "@pravah/sales": "workspace:*",
     "@supabase/supabase-js": "catalog:",
     "zod": "catalog:"
   },

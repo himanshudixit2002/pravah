@@ -892,12 +892,27 @@ importers:
 
   packages/modules/engagement:
     dependencies:
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/inventory':
+        specifier: workspace:*
+        version: link:../inventory
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/platform-admin':
+        specifier: workspace:*
+        version: link:../platform-admin
+      '@pravah/rewards':
+        specifier: workspace:*
+        version: link:../rewards
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../sales
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1003,6 +1018,9 @@ importers:
 
   packages/modules/inventory:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
@@ -1040,12 +1058,27 @@ importers:
 
   packages/modules/marketplace:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/files':
+        specifier: workspace:*
+        version: link:../files
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/notifications':
+        specifier: workspace:*
+        version: link:../notifications
+      '@pravah/organizations':
+        specifier: workspace:*
+        version: link:../organizations
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1114,12 +1147,30 @@ importers:
 
   packages/modules/orders-fulfillment:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/inventory':
+        specifier: workspace:*
+        version: link:../inventory
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/marketplace':
+        specifier: workspace:*
+        version: link:../marketplace
+      '@pravah/payments':
+        specifier: workspace:*
+        version: link:../payments
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../sales
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1188,12 +1239,21 @@ importers:
 
   packages/modules/payments:
     dependencies:
+      '@pravah/billing-plans':
+        specifier: workspace:*
+        version: link:../billing-plans
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../sales
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1225,12 +1285,24 @@ importers:
 
   packages/modules/platform-admin:
     dependencies:
+      '@pravah/audit':
+        specifier: workspace:*
+        version: link:../audit
+      '@pravah/billing-plans':
+        specifier: workspace:*
+        version: link:../billing-plans
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/files':
+        specifier: workspace:*
+        version: link:../files
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/organizations':
+        specifier: workspace:*
+        version: link:../organizations
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1262,12 +1334,21 @@ importers:
 
   packages/modules/purchasing:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/inventory':
+        specifier: workspace:*
+        version: link:../inventory
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/tax':
+        specifier: workspace:*
+        version: link:../tax
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1336,12 +1417,24 @@ importers:
 
   packages/modules/reviews:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/platform-admin':
+        specifier: workspace:*
+        version: link:../platform-admin
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../sales
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1373,12 +1466,30 @@ importers:
 
   packages/modules/rewards:
     dependencies:
+      '@pravah/billing-plans':
+        specifier: workspace:*
+        version: link:../billing-plans
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/files':
+        specifier: workspace:*
+        version: link:../files
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/platform-admin':
+        specifier: workspace:*
+        version: link:../platform-admin
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../sales
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
@@ -1410,12 +1521,24 @@ importers:
 
   packages/modules/sales:
     dependencies:
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../customers
       '@pravah/events':
         specifier: workspace:*
         version: link:../../events
+      '@pravah/inventory':
+        specifier: workspace:*
+        version: link:../inventory
       '@pravah/kernel':
         specifier: workspace:*
         version: link:../../kernel
+      '@pravah/tax':
+        specifier: workspace:*
+        version: link:../tax
       '@supabase/supabase-js':
         specifier: 'catalog:'
         version: 2.118.0
