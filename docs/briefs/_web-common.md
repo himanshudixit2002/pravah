@@ -1,0 +1,18 @@
+# Common brief for every web agent
+
+Repository root `/Users/himanshudixit/Desktop/pravah`. App: `apps/web` (Next.js 16.4, App Router, React 19.3, Tailwind 4, `@pravah/ui-web` design system, `motion`, TanStack Query/Table/Virtual, React Hook Form + Zod, next-intl, Supabase SSR). Read before anything: `docs/CONVENTIONS.md` (§10 especially), `docs/SPEC.md` (your surface's sections), `docs/HLD.md`, `apps/web/README.md` (written by the shell agent: patterns for data fetching, caching, server actions, auth, i18n, composition root), `packages/ui-web/README.md` and `packages/ui-web/src/index.ts`, and the public `src/index.ts` + `docs/modules/<module>.md` of every module you use. Never guess a library API: read the installed types in `node_modules` (Next 16, React 19.3, TanStack Table 9, Motion 14, radix-ui 1.8, next-intl 4, Zod 4 are newer than your training data). Next 16 notes: `middleware.ts` is `proxy.ts`; `cacheComponents` is enabled (`'use cache'`, `cacheTag`, `cacheLife`; dynamic data inside `<Suspense>`); `params`/`searchParams` are Promises; use the patterns the shell README documents.
+
+## Rules
+
+- Server Components by default; `'use client'` only for interaction. Data through the composition root (`apps/web/src/server/container.ts`) and use cases; never call Supabase tables directly from pages except through the module's repositories/queries. Server Actions use the `defineAction` helper (Zod input, `ActorContext`, `Result` → `ActionResult`, friendly messages from error codes via i18n).
+- Every screen: loading skeleton (`loading.tsx` or Suspense), empty state, error boundary (`error.tsx`), both themes, phone/tablet/desktop widths. Optimistic UI for quick actions (TanStack Query mutations or `useOptimistic`).
+- No hard-coded user-facing strings: add keys to `apps/web/messages/en-IN.json` and `hi-IN.json` under your namespace (Hindi must be real Hindi, concise).
+- Money through `<Money />` / `Money.format`; dates through the shell's `formatDate` helpers in the org/user timezone.
+- Motion: `m` components inside the shell's `MotionProvider`; transform/opacity only; `useReducedMotion`.
+- Accessibility: semantic landmarks, labels, focus management in dialogs, keyboard shortcuts documented in the command palette.
+- Performance: no request waterfalls (parallel `Promise.all`, `preload`), paginate/virtualise long lists, `next/image` with blur placeholders, lazy-load heavy client components (`next/dynamic`) such as charts, the campaign builder, scratch cards.
+- SEO (public pages): `generateMetadata`, canonical URLs, JSON-LD from the marketplace module builders, OG image routes.
+- Tests: Vitest + RTL for client components with logic (forms, builders, tables), and one Playwright spec per surface under `apps/web/e2e/<surface>.spec.ts` covering the main journey against the seeded local stack (use the seeded demo accounts from `supabase/seed/README.md`; if the seed does not exist yet, write the spec against the shell's test helpers and mark the fixture dependency in the spec header).
+- Verify before finishing: `pnpm --filter @pravah/web typecheck && pnpm --filter @pravah/web lint && pnpm --filter @pravah/web test` and `pnpm --filter @pravah/web build` (the build must succeed; fix all type/lint/build errors you introduced). Run `pnpm prettier --write apps/web/src/<your folders>`.
+- Touch only the route folders and feature folders assigned to you plus your namespaces in the message catalogs and your e2e spec. Do not edit the shell files (layout.tsx at root, container.ts, proxy.ts, env.ts, next.config.ts) unless your brief explicitly allows; if you need a shell change, write it in `apps/web/SHELL_REQUESTS.md` (append) and work around it.
+- No new dependencies; no `pnpm install`; no commits.

@@ -1,0 +1,15 @@
+# web-dashboard-sales brief
+
+Owns `apps/web/src/app/(dashboard)/app/[orgSlug]/{sales,pos,orders,customers}/**`, `src/features/sales/**`, `src/features/pos/**`, `src/features/orders/**`, `src/features/customers/**`, message namespace `dashboard.sales`, `dashboard.pos`, `dashboard.orders`, `dashboard.customers`; e2e `e2e/dashboard-sales.spec.ts`. Read `_web-common.md`. Modules: sales, orders-fulfillment, customers, catalog, inventory, tax, payments, rewards (`ValidateCode`/redemption at POS, `ApplyCouponToCart`), notifications (share), files.
+
+## Pages
+
+- `/sales/invoices`: table with status chips (draft/issued/partially paid/paid/overdue/void), filters, aging summary strip; `/sales/invoices/new` and `/sales/invoices/[id]`: invoice editor (customer picker with inline create, place of supply, lines with product search, quantity/unit, price, discount, tax auto from product, live totals with GST breakup via tax preview, round-off, notes/terms, payment terms), issue with idempotency key (button disabled while pending), record payment (partial, method, reference, bank account), void with reason, credit note, share (link copy, email/WhatsApp/SMS mock), print view (branded, print CSS) and PDF download, QR displayed, payment link/UPI QR display, timeline of events.
+- `/sales/quotations` (create/send/accept/convert), `/sales/orders` (sales orders), `/sales/credit-notes`, `/sales/recurring` (schedules), proforma/challan from an invoice/order.
+- `/pos`: full-screen POS: fast product search (debounced, keyboard-first), camera barcode scanning (`BarcodeDetector` + fallback), cart with line discounts and bill discount, customer attach (phone lookup/create), coupon/voucher code entry and customer QR scan → `ValidateCode` with clear reasons, split payments (cash/UPI/card with amounts auto-balancing), checkout → `PosCheckout` → receipt view (print/share), held carts (local storage), end-of-day cash close dialog (expected vs counted per method), offline notice.
+- `/orders`: storefront orders board (columns by status, drag or buttons to transition), `/orders/[id]`: details, status timeline, assign delivery (staff/courier with tracking), proof of delivery capture (photo upload / OTP entry), returns approval, refund.
+- `/customers`: table with search, segments filter, import/export, duplicate finder + merge wizard, `/customers/[id]` 360 view (profile, stats, purchases, outstanding, loyalty, rewards history, consent, notes, addresses, statement), `/customers/segments` builder (conditions UI → segment DSL, preview count), `/customers/import` preview flow.
+
+## Tests
+
+RTL: invoice line math and GST preview, POS cart discount math and split payment balancing, code validation error mapping, order board transitions, segment builder → DSL. Playwright: create and issue an invoice for a seeded customer, record a partial then full payment, download PDF; POS checkout with a voucher code from seed; move an order from placed to delivered with OTP proof; merge two duplicate customers.

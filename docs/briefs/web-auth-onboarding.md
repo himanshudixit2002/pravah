@@ -1,0 +1,13 @@
+# web-auth-onboarding brief
+
+Owns `apps/web/src/app/(auth)/**`, `src/features/auth/**`, `src/features/onboarding/**`, message namespace `auth`, `onboarding`; e2e `e2e/auth-onboarding.spec.ts`. Read `_web-common.md`. Modules: identity-access, organizations, billing-plans, files, notifications.
+
+## Screens
+
+- `/sign-in` (email+password, magic link, phone OTP with `OtpInput`, Google button (disabled with tooltip when `GOOGLE_*` env absent), remember device), `/sign-up` (same methods; marketing consent; terms), `/verify` (OTP / magic-link sent state with resend cooldown), `/forgot-password`, `/reset-password`, `/two-factor` (TOTP challenge after sign-in when enrolled; enrol flow lives in account settings but the QR enrol component is yours: export it), `/invite/[token]` (accept invite: sign in/up then `AcceptInvite`), `/auth/callback` is the shell's.
+- `/onboarding` wizard (server-driven steps, progress checklist, resumable, each step a server action): choose plan (cards from `ListPlans` with the free Pro trial toggle, feature/limit table, INR prices), business type and category (platform taxonomy), profile (names, slug with live availability, logo upload, brand colour picker), GSTIN and PAN (optional; format validation; "verified later" note), address with map pin (an embedded OpenStreetMap iframe-free Leaflet is not available: use a lat/lng picker with a static map image from a `MapPreview` component that renders a simple SVG grid + pin and a "use my location" button via Geolocation; `TODO(later-map-provider)`), opening hours editor, payout bank details (masked; `SetupCollections` with mock onboarding), first product (quick form → catalog `CreateProduct`), first invoice (quick form → sales draft+issue), first campaign (pick a template → rewards `CreateCampaign` draft), "load sample data" option (calls `scripts/seed`-equivalent server action `LoadSampleData` that seeds the org through module use cases: products, customers, invoices, a campaign; implement it in `src/features/onboarding/sample-data.ts` reusing the seed module's exported `seedSampleOrganization` if present, else implement it), finish → redirect to dashboard with the checklist widget.
+- New-login alert email/push is the identity module's; you call `RecordLogin` after sign-in with device info.
+
+## Tests
+
+RTL: sign-in form validation and method switching, OTP input, slug availability debounce, plan cards selection, wizard step navigation. Playwright: sign up with email+password (local Supabase, confirmations disabled), complete onboarding minimal path, land on dashboard; sign in with phone OTP using the seeded test OTP `123456` for `+919876543210`.

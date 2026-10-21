@@ -1,0 +1,18 @@
+# web-dashboard-company brief
+
+Owns `apps/web/src/app/(dashboard)/app/[orgSlug]/{page.tsx (home),company,team,settings,billing,audit,storefront,announcements}/**`, `app/(dashboard)/accountant/**`, `src/features/dashboard-home/**`, `src/features/company/**`, `src/features/team/**`, `src/features/settings/**`, `src/features/billing/**`, `src/features/storefront/**`, message namespace `dashboard.company`, `dashboard.home`; e2e `e2e/dashboard-company.spec.ts`. Read `_web-common.md`. Modules: reporting (dashboard KPIs, widgets, insights, search), organizations, billing-plans, payments (platform billing checkout), audit, marketplace (storefront editor, announcements), files, notifications (preferences), accounting (accountant practice view queries), identity-access.
+
+## Pages
+
+- Dashboard home `/app/[orgSlug]`: KPI cards with period comparison and animated counters (sales, collections, expenses, profit, cash and bank balance, receivables, payables), sales trend chart, top products/customers, low stock, active campaigns and redemptions, upcoming draws, tasks and alerts (from insights), onboarding checklist until complete, rearrangeable widgets (dnd-kit; layout saved per user via reporting `SaveWidgetLayout`), period/branch pickers. All data from read models; nothing heavy computed on load.
+- `/company`: profile (legal/display name, story, categories, gallery, social links, phone/WhatsApp/email, hours and holidays editor, service areas, delivery options), `/company/branches` (list, create/edit, map pin, hours, default), verification request (upload documents → status badge).
+- `/team`: members list with roles and branch scope, invite by email/phone, change role, suspend/remove; `/team/roles`: built-in roles view + custom role builder from the permission catalog grouped by area.
+- `/settings`: tabs for document series/formats (preview "INV/2026-27/0001"), fiscal year, tax settings (GSTIN, state, composition, rounding), currency/locale/timezone, payment terms, branded document templates (logo, colour, footer text, terms), notification preferences, data export and account closure (two-step confirm).
+- `/billing`: current plan, usage meters for every limit with upgrade prompt at the limit, plan comparison and change (upgrade immediate with proration preview; downgrade scheduled), billing invoices list + pay (mock checkout → webhook simulation in dev), trial banner, dunning banner.
+- `/audit`: filterable audit log, before/after diff viewer, CSV export.
+- `/storefront`: storefront editor with live preview (iframe of `/b/[slug]?preview=`), theme presets, hero/story/gallery, ordering mode, publish toggle; `/announcements`: list, compose with media, schedule, audience (followers/segment), send targeted message with consent/frequency notice.
+- `/accountant` (no orgSlug): practice view for users with the Accountant role in many organizations: client list with status flags (unreconciled bank accounts, unfiled GST, unlocked periods), query threads on transactions (implement `accountant_queries` through accounting's public API if it exists; else a `TODO(later-accountant-queries)` with a working read-only view), document requests, period lock/unlock, adjusting entries (opens accounting journal form), bulk exports.
+
+## Tests
+
+RTL: KPI card delta rendering, widget reorder persistence call, role builder permission toggles, settings form validation (GSTIN format), plan change proration preview. Playwright: owner signs in, dashboard home shows KPIs from seed, invites a member, creates a custom role, changes document series prefix and sees the preview, opens billing and views usage meters.

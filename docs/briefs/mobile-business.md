@@ -1,0 +1,8 @@
+# mobile-business brief
+
+Owns `apps/mobile/src/app/(business)/**`, `src/features/business/**`, locale keys `business.*`; Maestro flows `.maestro/business-*.yaml`. Read `mobile-shell.md`, `apps/mobile/README.md`, `packages/ui-native/README.md`, `docs/SPEC.md` "Mobile app → Business mode", "Point of sale", "Orders and deliveries", "Claiming vouchers (review)". Modules: reporting, sales, inventory, catalog, customers, rewards, orders-fulfillment, notifications, organizations, engagement.
+
+Screens: Today (KPIs with animated counters, sales trend sparkline, alerts, quick actions), Quick invoice (customer by phone, products by search/scan, totals, issue, share), POS (cart, barcode scanning, discounts, voucher/coupon by code or scanning the customer's QR → `ValidateCode` with clear reasons, split payments, receipt share/print via share sheet, held carts, cash close), Scan tab (customer voucher QR → redeem with confirmation + haptics; invoice QR lookup), Claims review queue (evidence viewer, approve/reject with reasons, realtime), Orders (board by status, detail, status updates with notes, assign delivery, proof of delivery capture with camera photo or OTP), Stock check (search/scan → levels per location, adjust with reason, low stock list), Customers (search, quick view), Announcements (compose + publish), Notifications, More (org switcher, branch switcher, settings, switch to customer mode).
+
+Tests: RNTL for POS cart math and split payments, redeem result mapping, order transition buttons by status, stock adjust form. Maestro: business user signs in, opens Today, creates a quick invoice via manual product entry, opens claims queue.
+Verify: typecheck, lint, test, `export:check`. No installs, no commits, only your folders.
