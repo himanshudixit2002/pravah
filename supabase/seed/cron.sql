@@ -1,0 +1,3 @@
+-- pg_cron schedules (local/CI). The same statements run in staging/production as a migration-time step
+-- documented in docs/runbooks/deploys.md. Jobs call Edge Functions through pg_net.
+-- Populated by the infrastructure work package; see supabase/functions/README.md.

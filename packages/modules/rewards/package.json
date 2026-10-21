@@ -1,0 +1,33 @@
+{
+  "name": "@pravah/rewards",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Campaigns, rule engine DSL, coupons, vouchers, codes, claims, redemption, anti-fraud, analytics",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pravah/events": "workspace:*",
+    "@pravah/kernel": "workspace:*",
+    "@supabase/supabase-js": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "@pravah/testing": "workspace:*",
+    "@vitest/coverage-v8": "catalog:",
+    "eslint": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

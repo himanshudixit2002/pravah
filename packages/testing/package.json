@@ -1,0 +1,29 @@
+{
+  "name": "@pravah/testing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Factories, fakes and shared contract-test suites",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pravah/events": "workspace:*",
+    "@pravah/kernel": "workspace:*",
+    "vitest": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "eslint": "catalog:",
+    "typescript": "catalog:"
+  }
+}

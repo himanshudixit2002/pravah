@@ -1,0 +1,4 @@
+{
+  "extends": "@pravah/config/tsconfig/node.json",
+  "include": ["scripts"]
+}

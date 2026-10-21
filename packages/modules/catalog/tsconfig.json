@@ -1,0 +1,4 @@
+{
+  "extends": "@pravah/config/tsconfig/library.json",
+  "include": ["src", "vitest.config.ts", "eslint.config.js"]
+}

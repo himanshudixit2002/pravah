@@ -1,0 +1,48 @@
+packages:
+  - apps/*
+  - packages/*
+  - packages/modules/*
+
+
+catalog:
+  typescript: 5.9.3
+  zod: ^4.6.7
+  vitest: ^5.0.5
+  '@vitest/coverage-v8': ^5.0.5
+  fast-check: ^4.10.2
+  prettier: ^3.9.10
+  eslint: ^10.13.0
+  '@eslint/js': ^10.0.1
+  typescript-eslint: ^8.72.0
+  eslint-plugin-boundaries: ^7.2.0
+  eslint-plugin-import-x: ^4.17.1
+  eslint-config-prettier: ^10.1.8
+  globals: ^16.4.0
+  '@types/node': ^26.6.5
+  '@supabase/supabase-js': ^2.118.0
+  react: 19.3.0
+  react-dom: 19.3.0
+  '@types/react': 19.3.0
+  '@types/react-dom': 19.3.0
+
+minimumReleaseAgeExclude:
+  - '@turbo/darwin-64@2.11.10'
+  - '@turbo/darwin-arm64@2.11.10'
+  - '@turbo/linux-64@2.11.10'
+  - '@turbo/linux-arm64@2.11.10'
+  - '@turbo/windows-64@2.11.10'
+  - '@turbo/windows-arm64@2.11.10'
+  - lucide-react@1.60.0
+  - turbo@2.11.10
+
+# pnpm 11 blocks postinstall scripts unless allowed here.
+allowBuilds:
+  '@parcel/watcher': true
+  '@swc/core': true
+  '@tailwindcss/oxide': true
+  esbuild: true
+  sharp: true
+  supabase: true
+  unrs-resolver: true
+  core-js: false
+  protobufjs: false

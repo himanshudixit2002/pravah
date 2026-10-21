@@ -1,0 +1,5 @@
+{
+  "extends": "@pravah/config/tsconfig/react-native.json",
+  "compilerOptions": { "types": [] },
+  "include": ["src", "vitest.config.ts", "eslint.config.js", "nativewind-env.d.ts"]
+}

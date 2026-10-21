@@ -1,0 +1,23 @@
+{
+  "name": "@pravah/db-types",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Supabase database types generated with `pnpm db:types`",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "echo 'no tests: generated types' && exit 0"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "eslint": "catalog:",
+    "typescript": "catalog:"
+  }
+}

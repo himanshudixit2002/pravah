@@ -1,0 +1,33 @@
+{
+  "name": "@pravah/identity-access",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Users, authentication adapters, sessions and devices, two-factor, login alerts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pravah/events": "workspace:*",
+    "@pravah/kernel": "workspace:*",
+    "@supabase/supabase-js": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "@pravah/testing": "workspace:*",
+    "@vitest/coverage-v8": "catalog:",
+    "eslint": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

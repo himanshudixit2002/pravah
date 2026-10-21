@@ -1,0 +1,30 @@
+{
+  "name": "@pravah/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Design tokens: colors, type, spacing, radii, shadows, motion. Builds a Tailwind v4 theme, a Tailwind v3 preset for NativeWind and a native theme object.",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./theme.css": "./dist/theme.css",
+    "./tailwind-preset": "./dist/tailwind-preset.cjs",
+    "./native-theme": "./dist/native-theme.json"
+  },
+  "scripts": {
+    "build": "tsx scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "tsx": "^4.23.15",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
