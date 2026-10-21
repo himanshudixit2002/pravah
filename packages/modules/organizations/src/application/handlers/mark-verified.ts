@@ -5,14 +5,18 @@ import { type OrganizationsDeps } from '../deps';
 
 type Deps = Pick<OrganizationsDeps, 'organizations'>;
 
+/**
+ * `verified_at` is a protected column that profile saves never write, so the stamp goes through
+ * the repository's worker-side method (`org_set_verified` on Supabase), not `save`.
+ */
 async function setVerifiedAt(deps: Deps, organizationId: string, at: string): AsyncResult<void> {
-  const found = await deps.organizations.findById(asId<'OrganizationId'>(organizationId));
+  const id = asId<'OrganizationId'>(organizationId);
+  const found = await deps.organizations.findById(id);
   if (!found.ok) return found;
   if (found.value === null) return err(OrganizationErrors.OrganizationNotFound({ organizationId }));
   if (found.value.isVerified) return ok();
-  found.value.markVerified(new Date(at));
-  const saved = await deps.organizations.save(found.value);
-  return saved.ok ? ok() : saved;
+  const stamped = await deps.organizations.markVerified(id, new Date(at));
+  return stamped.ok ? ok() : stamped;
 }
 
 /** platform-admin publishes `OrganizationVerified`; we stamp `verified_at`. */

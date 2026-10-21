@@ -98,6 +98,8 @@ describe('row schemas', () => {
       socialLinks: {},
     });
     expect(props.createdAt.toISOString()).toBe('2026-04-01T09:00:00.123Z');
+    // `save` carries profile columns only; status, plan and verification move through the SQL
+    // functions (org_set_verified, org_set_plan_code, onboarding and closure), see adapters.test.ts.
     const update = toOrganizationUpdate(props);
     expect(Object.keys(update)).not.toContain('status');
     expect(Object.keys(update)).not.toContain('verified_at');

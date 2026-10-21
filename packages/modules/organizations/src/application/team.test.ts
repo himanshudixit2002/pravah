@@ -158,7 +158,15 @@ describe('members', () => {
     const cashier = kit.addMember(org.organizationId, 'cashier');
     const promoted = await change.execute({ memberId: cashier.id, roleId: ADMIN }, org.ownerCtx);
     expect(promoted.ok && promoted.value.roleKey).toBe('admin');
-    const same = await change.execute({ memberId: cashier.id, roleId: ADMIN }, org.ownerCtx);
+    const stale = await change.execute(
+      { memberId: cashier.id, roleId: CASHIER, expectedVersion: 1 },
+      org.ownerCtx,
+    );
+    expect(!stale.ok && stale.error.code).toBe('CONFLICT');
+    const same = await change.execute(
+      { memberId: cashier.id, roleId: ADMIN, expectedVersion: 2 },
+      org.ownerCtx,
+    );
     expect(same.ok && same.value.roleKey).toBe('admin');
     const lastOwner = await change.execute(
       { memberId: org.ownerMembershipId, roleId: ADMIN },
@@ -243,6 +251,8 @@ describe('members', () => {
     const cashier = kit.addMember(org.organizationId, 'cashier');
     const ownerOfRecord = await remove.execute({ memberId: org.ownerMembershipId }, org.ownerCtx);
     expect(!ownerOfRecord.ok && ownerOfRecord.error.code).toBe('ORG_OWNER_CANNOT_BE_REMOVED');
+    const stale = await remove.execute({ memberId: cashier.id, expectedVersion: 7 }, org.ownerCtx);
+    expect(!stale.ok && stale.error.code).toBe('CONFLICT');
     const removed = await remove.execute({ memberId: cashier.id }, org.ownerCtx);
     expect(removed.ok).toBe(true);
     expect(kit.bus.ofName('MemberRemoved')[0]?.payload).toEqual({

@@ -37,17 +37,23 @@ function toWriteResult(json: WriteJson): SubscriptionWriteResult {
   };
 }
 
-/** Reads under RLS; every command is one `security definer` function that re-applies the domain rules. */
+/**
+ * Every command is one `security definer` function that re-applies the domain rules. The per-organization
+ * read goes through `billing_subscription` (security definer, any member) rather than the table: RLS on
+ * `subscriptions` admits only `billing.manage` holders, but dashboard meters, upgrade prompts and the
+ * billing page are for every member, and with the request-scoped client a plain select would answer
+ * `null` for them and silently fall back to the free plan. `findById` and `listDue` are operator paths.
+ */
 export class SupabaseSubscriptionRepository implements SubscriptionRepository {
   constructor(private readonly db: BillingDb) {}
 
   async findByOrganization(organizationId: OrganizationId): AsyncResult<Subscription | null> {
-    const response = await this.db
-      .from('subscriptions')
-      .select('*')
-      .eq('organization_id', organizationId)
-      .maybeSingle();
-    const row = fromResponse(response, SubscriptionRowSchema.nullable(), 'subscriptions');
+    const row = await callRpc(
+      this.db,
+      'billing_subscription',
+      { p_org: organizationId },
+      SubscriptionRowSchema.nullable(),
+    );
     if (!row.ok) return row;
     return ok(row.value === null ? null : Subscription.rehydrate(subscriptionFromRow(row.value)));
   }

@@ -18,7 +18,7 @@ import {
   type PlanChangeArgs,
   type PlanChangeOutcome,
 } from './subscription-plan-change';
-import { type SubscriptionProps } from './subscription-props';
+import { isUntouchedStart, type SubscriptionProps } from './subscription-props';
 import { renewal, type RenewalArgs, type RenewalKind } from './subscription-renewal';
 import { isTerminalStatus, transition, type SubscriptionStatus } from './subscription-status';
 
@@ -90,14 +90,42 @@ export class Subscription {
     return outcome.ok ? ok({ subscription: draft, outcome: outcome.value }) : outcome;
   }
 
-  /** A cancelled or expired organization subscribes again (same row, `reactivate` transition). */
+  /**
+   * A cancelled or expired organization subscribes again (same row, `reactivate` transition). Trials are
+   * a registration offer: re-subscribing never takes one, otherwise cancel -> expire -> start would hand
+   * out a fresh trial every time.
+   */
   resubscribe(args: StartSubscriptionArgs): Result<StartOutcome, DomainError> {
     if (!isTerminalStatus(this.props.status)) {
       return err(BillingErrors.SubscriptionExists({ status: this.props.status }));
     }
+    if (args.trialPlan !== null) {
+      return err(
+        BillingErrors.TrialNotAvailable({
+          planCode: args.trialPlan.code,
+          reason: 'trials are offered at registration only',
+        }),
+      );
+    }
     const status = transition(this.props.status, 'reactivate');
     if (!status.ok) return status;
     return this.applyStart(args, status.value);
+  }
+
+  /**
+   * The sign-up flow asked for a trial after the OrganizationCreated handler had already started the
+   * chosen plan: an untouched first start on that same plan becomes the trial. The repository voids the
+   * first-period invoice, if any, because the trial replaces that period.
+   */
+  adoptTrial(args: StartSubscriptionArgs): Result<StartOutcome, DomainError> {
+    if (
+      args.trialPlan === null ||
+      args.plan.code !== this.props.planCode ||
+      !isUntouchedStart(this.props)
+    ) {
+      return err(BillingErrors.SubscriptionExists({ status: this.props.status }));
+    }
+    return this.applyStart(args, this.props.status);
   }
 
   private applyStart(

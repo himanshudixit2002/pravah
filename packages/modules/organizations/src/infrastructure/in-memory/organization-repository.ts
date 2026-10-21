@@ -8,8 +8,9 @@ import {
   type UserId,
 } from '@pravah/kernel';
 import { Branch } from '../../domain/branch';
+import { OrganizationErrors } from '../../domain/errors';
 import { Membership } from '../../domain/membership';
-import { Organization } from '../../domain/organization';
+import { Organization, type OrganizationProps } from '../../domain/organization';
 import {
   type OrganizationCreation,
   type OrganizationDraft,
@@ -115,6 +116,32 @@ export class InMemoryOrganizationRepository implements OrganizationRepository {
       updatedAt: this.db.clock.now(),
     };
     this.db.organizations.set(organization.id, next);
+    return Promise.resolve(ok(Organization.rehydrate(next)));
+  }
+
+  markVerified(id: OrganizationId, at: Date): AsyncResult<Organization> {
+    return this.patch(id, (current) => ({ verifiedAt: current.verifiedAt ?? at }));
+  }
+
+  setPlanCode(id: OrganizationId, planCode: string): AsyncResult<Organization> {
+    return this.patch(id, () => ({ planCode }));
+  }
+
+  /** Mirrors `org_set_verified` / `org_set_plan_code`: no version check, the worker always wins. */
+  private patch(
+    id: OrganizationId,
+    change: (current: OrganizationProps) => Partial<OrganizationProps>,
+  ): AsyncResult<Organization> {
+    const current = this.db.organizations.get(id);
+    if (!current)
+      return Promise.resolve(err(OrganizationErrors.OrganizationNotFound({ organizationId: id })));
+    const next: OrganizationProps = {
+      ...current,
+      ...change(current),
+      version: current.version + 1,
+      updatedAt: this.db.clock.now(),
+    };
+    this.db.organizations.set(id, next);
     return Promise.resolve(ok(Organization.rehydrate(next)));
   }
 

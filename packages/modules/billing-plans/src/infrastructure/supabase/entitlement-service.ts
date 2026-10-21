@@ -1,4 +1,5 @@
 import {
+  LIMIT_KEYS,
   systemClock,
   type Clock,
   type EntitlementService,
@@ -13,7 +14,7 @@ import { entitlementsAllow, type Entitlements } from '../../domain/entitlements'
 import { type EntitlementCache, type UsageCounterSource } from '../../domain/ports';
 import { buildUsageMeter, usedOf } from '../../domain/usage-meter';
 import { type BillingDb } from './client';
-import { EntitlementsJsonSchema, isFeatureKey, isLimitKey } from './rows';
+import { EntitlementsJsonSchema, isFeatureKey } from './rows';
 import { callRpc } from './rpc';
 import { SupabaseUsageCounterSource } from './usage-counter-source';
 
@@ -101,9 +102,12 @@ export class SupabaseEntitlementService implements EntitlementService, Entitleme
       });
       return null;
     }
-    const limits = {} as Record<LimitKey, number | null>;
-    for (const [key, value] of Object.entries(json.value.limits))
-      if (isLimitKey(key)) limits[key] = value;
+    // `billing_entitlements` only lists the plan_limits rows that exist; a key the plan never set is
+    // unlimited (plan.ts), so every kernel limit gets an explicit null instead of staying undefined
+    // (which buildUsageMeter would turn into NaN and the kernel into LIMIT_EXCEEDED).
+    const limits = Object.fromEntries(
+      LIMIT_KEYS.map((key) => [key, json.value.limits[key] ?? null]),
+    ) as Record<LimitKey, number | null>;
     const entitlements: Entitlements = {
       planCode: json.value.effectivePlanCode,
       features: json.value.features.filter(isFeatureKey),

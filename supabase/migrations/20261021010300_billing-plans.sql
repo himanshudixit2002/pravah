@@ -387,7 +387,10 @@ grant execute on function public.billing_proration(bigint, bigint, timestamptz, 
 -- Commands for billing managers (security definer, re-checking the domain rules)
 -- -----------------------------------------------------------------------------
 -- Registration: the chosen plan starts now, or a trial of a higher tier that converts to it.
--- A cancelled or expired organization subscribes again on the same row (reactivate).
+-- A cancelled or expired organization subscribes again on the same row (reactivate), never with a trial
+-- (trials are a registration offer). The OrganizationCreated handler may start the chosen plan before the
+-- sign-up flow asks for its trial: an untouched first start on the same plan then becomes the trial and
+-- its first-period invoice is voided (Subscription.adoptTrial in TypeScript).
 create or replace function public.billing_start_subscription(
   p_org uuid,
   p_plan text,
@@ -425,6 +428,10 @@ begin
     if v_trial.code is null then
       raise exception 'BILLING_PLAN_NOT_FOUND: %', p_trial_plan;
     end if;
+    -- the same visibility rule as the chosen plan: a hidden or retired plan is no trial offer either
+    if not v_trial.is_public and not app.billing_is_admin_or_service() then
+      raise exception 'BILLING_PLAN_NOT_PUBLIC: %', p_trial_plan;
+    end if;
     if v_trial.trial_days <= 0 then
       raise exception 'BILLING_TRIAL_NOT_AVAILABLE: %', p_trial_plan;
     end if;
@@ -435,10 +442,19 @@ begin
   end if;
   select * into v_existing from public.subscriptions where organization_id = p_org for update;
   if v_existing.id is not null then
-    if v_existing.status not in ('cancelled', 'expired') then
+    if v_existing.status in ('cancelled', 'expired') then
+      if p_trial_plan is not null then
+        raise exception 'BILLING_TRIAL_NOT_AVAILABLE: trials are offered at registration only';
+      end if;
+      perform app.billing_transition(v_existing.status, 'reactivate');
+    elsif p_trial_plan is not null and v_existing.plan_code = v_plan.code and v_existing.status = 'active'
+      and v_existing.version = 1 and v_existing.trial_ends_at is null and v_existing.scheduled_plan_code is null
+      and not v_existing.cancel_at_period_end and v_existing.grace_until is null then
+      -- an untouched first start (isUntouchedStart) becomes the trial; the trial replaces its first period
+      update public.billing_invoices set status = 'void' where subscription_id = v_existing.id and status = 'due';
+    else
       raise exception 'BILLING_SUBSCRIPTION_EXISTS: %', v_existing.status;
     end if;
-    perform app.billing_transition(v_existing.status, 'reactivate');
     v_from := v_existing.plan_code;
   end if;
   insert into public.subscriptions as s (organization_id, plan_code, status, billing_cycle, current_period_start, current_period_end,
@@ -605,6 +621,9 @@ begin
 end $$;
 
 -- One renewal step (renewal() in TypeScript): trial end, cancellation, scheduled downgrade, renewal, expiry.
+-- It does not look at earlier invoices: dunning starts only from PaymentFailed (billing_mark_past_due).
+-- TODO(later-overdue-sweep): the payments module's dunning job marks subscriptions with an invoice past
+-- due_at as past_due before this runs, so an organization that never attempts payment cannot keep renewing.
 create or replace function public.billing_renew_subscription(
   p_subscription uuid,
   p_correlation text default null,
@@ -954,6 +973,21 @@ begin
   return v_result;
 end $$;
 
+-- The organization's subscription row for any active member (null when none). RLS on the table admits
+-- only billing.manage holders, but dashboard meters, upgrade prompts, plan previews and the billing page
+-- are for every member; SubscriptionRepository.findByOrganization reads through this function.
+create or replace function public.billing_subscription(p_org uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_sub public.subscriptions;
+begin
+  if not app.billing_is_member_or_service(p_org) then
+    raise exception 'FORBIDDEN: members only';
+  end if;
+  select * into v_sub from public.subscriptions where organization_id = p_org;
+  return case when v_sub.id is null then null else to_jsonb(v_sub) end;
+end $$;
+
 -- effectivePlanCode() in TypeScript: trialing/active use the plan; past_due keeps it until grace_until;
 -- cancelled, expired, lapsed grace and "no subscription" fall back to the free plan, never to nothing.
 create or replace function public.billing_entitlements(p_org uuid) returns jsonb
@@ -1005,7 +1039,9 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Grants: manager commands and member reads to authenticated; job and payment commands to service_role
+-- Grants: manager commands and member reads to authenticated; job and payment commands to the service
+-- role and to authenticated too, because platform admins run them from the request-scoped client and
+-- each of those functions rejects everyone else with FORBIDDEN (app.billing_is_admin_or_service).
 -- -----------------------------------------------------------------------------
 revoke all on function app.billing_log_change(public.subscriptions, text, text, text, bigint, timestamptz, text) from public;
 revoke all on function app.billing_issue_invoice(uuid, uuid, text, timestamptz, timestamptz, bigint, char, timestamptz) from public;
@@ -1017,6 +1053,7 @@ revoke all on function public.billing_start_subscription(uuid, text, text, text,
 revoke all on function public.billing_change_plan(uuid, text, boolean, integer, text) from public;
 revoke all on function public.billing_cancel_subscription(uuid, integer, text) from public;
 revoke all on function public.billing_usage(uuid, text[]) from public;
+revoke all on function public.billing_subscription(uuid) from public;
 revoke all on function public.billing_entitlements(uuid) from public;
 revoke all on function public.billing_report_limit_reached(uuid, text, integer, integer, text) from public;
 revoke all on function public.billing_admin_override_subscription(uuid, text, text, text, text) from public;
@@ -1026,6 +1063,7 @@ grant execute on function
   public.billing_change_plan(uuid, text, boolean, integer, text),
   public.billing_cancel_subscription(uuid, integer, text),
   public.billing_usage(uuid, text[]),
+  public.billing_subscription(uuid),
   public.billing_entitlements(uuid),
   public.billing_report_limit_reached(uuid, text, integer, integer, text),
   public.billing_admin_override_subscription(uuid, text, text, text, text),
@@ -1045,7 +1083,7 @@ grant execute on function
   public.billing_recover_subscription(uuid, text),
   public.billing_record_platform_payment(uuid, uuid, uuid, uuid, bigint, char, timestamptz, text),
   public.billing_attach_invoice_pdf(uuid, uuid)
-to service_role;
+to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security: plans are public; tenant tables are readable by billing managers and platform

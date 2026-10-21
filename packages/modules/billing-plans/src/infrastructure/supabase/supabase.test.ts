@@ -1,4 +1,4 @@
-import { FixedClock, MemoryLogger, Money, asId } from '@pravah/kernel';
+import { FixedClock, MemoryLogger, Money, asId, createActorContext } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { SupabaseBillingInvoiceRepository } from './billing-invoice-repository';
@@ -43,6 +43,35 @@ const planRow = {
     { limit_key: 'products', max_value: null },
     { limit_key: 'bogus', max_value: 1 },
   ],
+};
+
+const starterRow = {
+  ...planRow,
+  code: 'starter',
+  name: 'Starter',
+  price_month_minor: 0,
+  price_year_minor: '0',
+  sort_order: 10,
+  plan_features: [{ feature_key: 'coupons', enabled: true }],
+  plan_limits: [
+    { limit_key: 'staff', max_value: 2 },
+    { limit_key: 'products', max_value: 50 },
+  ],
+};
+
+const proRow = {
+  ...planRow,
+  code: 'pro',
+  name: 'Pro',
+  price_month_minor: 299_900,
+  price_year_minor: '2999000',
+  trial_days: 14,
+  sort_order: 30,
+  plan_features: [
+    { feature_key: 'pos', enabled: true },
+    { feature_key: 'lucky_draws', enabled: true },
+  ],
+  plan_limits: [{ limit_key: 'staff', max_value: null }],
 };
 
 const subscriptionRow = {
@@ -183,12 +212,13 @@ describe('SupabasePlanRepository', () => {
 });
 
 describe('SupabaseSubscriptionRepository', () => {
-  it('reads rows under RLS and passes every command to its SQL function', async () => {
+  it('reads the organization row through billing_subscription, others under RLS, and passes every command to its SQL function', async () => {
     const db = new FakeBillingDb()
       .on('subscriptions', (call) => ({
         data: call.single ? subscriptionRow : [subscriptionRow],
         error: null,
       }))
+      .on('billing_subscription', { data: subscriptionRow, error: null })
       .on('billing_due_subscriptions', { data: [subscriptionRow], error: null })
       .on('billing_start_subscription', {
         data: { subscription: subscriptionRow, invoice: invoiceRow },
@@ -237,12 +267,18 @@ describe('SupabaseSubscriptionRepository', () => {
     const byOrg = await repo.findByOrganization(ORG);
     expect(byOrg.ok && byOrg.value?.planCode).toBe('growth');
     expect(db.calls[0]).toMatchObject({
-      name: 'subscriptions',
-      filters: [['organization_id', ORG]],
-      single: true,
+      kind: 'rpc',
+      name: 'billing_subscription',
+      args: { p_org: ORG },
     });
     const byId = await repo.findById(asId(SUB_ID));
     expect(byId.ok && byId.value?.id).toBe(SUB_ID);
+    expect(db.calls[1]).toMatchObject({
+      kind: 'select',
+      name: 'subscriptions',
+      filters: [['id', SUB_ID]],
+      single: true,
+    });
     const due = await repo.listDue(new Date('2026-05-02T00:00:00Z'), 50);
     expect(due.ok && due.value).toHaveLength(1);
     expect(db.calls[2]?.args).toEqual({ p_now: '2026-05-02T00:00:00.000Z', p_limit: 50 });
@@ -305,6 +341,17 @@ describe('SupabaseSubscriptionRepository', () => {
       p_reason: 'Partner',
       p_cycle: 'year',
     });
+    const none = await new SupabaseSubscriptionRepository(
+      new FakeBillingDb().on('billing_subscription', { data: null, error: null }),
+    ).findByOrganization(ORG);
+    expect(none.ok && none.value).toBeNull();
+    const denied = await new SupabaseSubscriptionRepository(
+      new FakeBillingDb().on('billing_subscription', {
+        data: null,
+        error: dbError('FORBIDDEN: members only'),
+      }),
+    ).findByOrganization(ORG);
+    expect(!denied.ok && denied.error.code).toBe('FORBIDDEN');
   });
 });
 
@@ -436,6 +483,38 @@ describe('SupabaseEntitlementService', () => {
     expect(db.calls.filter((c) => c.name === 'billing_entitlements')).toHaveLength(4);
   });
 
+  it('treats limits the plan never set as unlimited', async () => {
+    // billing_admin_update_plan stores exactly the keys given, so a plan with two plan_limits rows is normal.
+    const db = new FakeBillingDb()
+      .on('billing_entitlements', {
+        data: {
+          ...entitlements,
+          planCode: 'team',
+          effectivePlanCode: 'team',
+          limits: { staff: 5 },
+        },
+        error: null,
+      })
+      .on('billing_usage', { data: { locations: 3 }, error: null });
+    const service = new SupabaseEntitlementService(db);
+    expect(await service.limit(ORG, 'locations')).toEqual({
+      key: 'locations',
+      limit: null,
+      used: 3,
+      remaining: null,
+      percentUsed: null,
+      exhausted: false,
+    });
+    expect(await service.limit(ORG, 'staff')).toMatchObject({ limit: 5, used: 0, remaining: 5 });
+    expect(service.cached(ORG)?.limits).toEqual({
+      locations: null,
+      staff: 5,
+      products: null,
+      invoices_per_month: null,
+      active_campaigns: null,
+    });
+  });
+
   it('fails closed when the database fails', async () => {
     const logger = new MemoryLogger();
     const failing = new SupabaseEntitlementService(
@@ -487,5 +566,57 @@ describe('createSupabaseBillingPlans', () => {
     );
     expect(plans.ok && plans.value[0]?.code).toBe('growth');
     expect(createSupabaseBillingPlans(db).entitlements).toBeInstanceOf(SupabaseEntitlementService);
+  });
+
+  it('resolves the real plan for members whom RLS hides the subscriptions table from', async () => {
+    // A cashier's request-scoped client: the table select answers null, the member function the row.
+    const rows = [starterRow, planRow, proRow];
+    const db = new FakeBillingDb()
+      .on('subscriptions', { data: null, error: null })
+      .on('billing_subscription', { data: subscriptionRow, error: null })
+      .on('plans', (call) => {
+        const code = call.filters.find(([column]) => column === 'code')?.[1];
+        return {
+          data: call.single ? (rows.find((r) => r.code === code) ?? null) : rows,
+          error: null,
+        };
+      })
+      .on('billing_usage', { data: { staff: 4, locations: 1 }, error: null });
+    const clock = new FixedClock('2026-04-11T09:00:00Z');
+    const module = createSupabaseBillingPlans(db, { clock });
+    const cashier = createActorContext({
+      organizationId: ORG,
+      actorId: WELL_KNOWN.ownerB,
+      permissions: ['pos.use'],
+      clock,
+      logger: new MemoryLogger(),
+    });
+    const usage = await module.getUsageSummary.execute({}, cashier);
+    expect(usage.ok && usage.value).toMatchObject({
+      planCode: 'growth',
+      effectivePlanCode: 'growth',
+      status: 'active',
+    });
+    expect(usage.ok && usage.value.meters.find((m) => m.key === 'staff')).toMatchObject({
+      limit: 10,
+      used: 4,
+      remaining: 6,
+    });
+    const view = await module.getSubscription.execute({}, cashier);
+    expect(view.ok && view.value.plan.code).toBe('growth');
+    expect(view.ok && view.value.subscription.id).toBe(SUB_ID);
+    const prompt = await module.getUpgradePrompt.execute(
+      { kind: 'feature', feature: 'lucky_draws' },
+      cashier,
+    );
+    expect(prompt.ok && prompt.value?.recommendedPlan.code).toBe('pro');
+    expect(prompt.ok && prompt.value?.currentPlanCode).toBe('growth');
+    expect(prompt.ok && prompt.value?.proration?.net.amount).toBe('133333');
+    const preview = await module.previewPlanChange.execute({ planCode: 'pro' }, cashier);
+    expect(preview.ok && preview.value.kind).toBe('upgrade');
+    expect(db.calls.filter((c) => c.kind === 'select' && c.name === 'subscriptions')).toHaveLength(
+      0,
+    );
+    expect(db.calls.filter((c) => c.name === 'billing_subscription').length).toBeGreaterThan(0);
   });
 });

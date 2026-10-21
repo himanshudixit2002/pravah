@@ -133,6 +133,26 @@ describe('OrganizationCreated handler', () => {
     await harness.bus.publish([organizationCreated('starter')]);
     expect(module.store.subscriptionOf(ORG)).toMatchObject({ status: 'trialing', planCode: 'pro' });
   });
+
+  it('does not race the sign-up flow the other way: the trial still lands after the handler', async () => {
+    await harness.bus.publish([organizationCreated('starter')]);
+    expect(module.store.subscriptionOf(ORG)).toMatchObject({
+      status: 'active',
+      planCode: 'starter',
+    });
+    const trial = await module.startSubscription.execute(
+      { planCode: 'starter', trialPlanCode: 'pro' },
+      owner(),
+    );
+    expect(trial.ok && trial.value.created).toBe(true);
+    expect(module.store.subscriptionOf(ORG)).toMatchObject({
+      status: 'trialing',
+      planCode: 'pro',
+      scheduledPlanCode: 'starter',
+    });
+    expect(module.store.subscriptions.size).toBe(1);
+    expect(module.store.invoices.size).toBe(0);
+  });
 });
 
 describe('PaymentFailed and PaymentCaptured handlers', () => {

@@ -7,7 +7,7 @@ import {
   type AsyncResult,
 } from '@pravah/kernel';
 import { OrganizationErrors } from '../domain/errors';
-import { REQUIRED_ONBOARDING_STEP_KEYS, isOnboardingStepKey } from '../domain/onboarding';
+import { isOnboardingStepKey } from '../domain/onboarding';
 import { type CompleteOnboardingStepOutput } from '../contracts/dtos';
 import {
   CompleteOnboardingStepInputSchema,
@@ -20,7 +20,8 @@ import { parseInput } from './validate';
 
 /**
  * Marks a wizard step done. Completing the last required step activates the organization
- * (`onboarding -> active`) in the same transaction.
+ * (`onboarding -> active`) in the same transaction. Which steps are required is the adapter's
+ * knowledge (domain constant in memory, SQL constant in Postgres), never an input.
  */
 export class CompleteOnboardingStepUseCase {
   constructor(private readonly deps: Pick<OrganizationsDeps, 'onboarding'>) {}
@@ -43,7 +44,6 @@ export class CompleteOnboardingStepUseCase {
       parsed.value.stepKey,
       parsed.value.data,
       ctx.clock.now(),
-      REQUIRED_ONBOARDING_STEP_KEYS,
     );
     if (!result.ok) return result;
     return ok({

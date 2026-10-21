@@ -84,8 +84,19 @@ export interface OrganizationRepository {
   findById(id: OrganizationId): AsyncResult<Organization | null>;
   findBySlug(slug: string): AsyncResult<Organization | null>;
   slugExists(slug: string): AsyncResult<boolean>;
-  /** Optimistic concurrency on `version`; returns the stored aggregate with the bumped version. */
+  /**
+   * Optimistic concurrency on `version`; returns the stored aggregate with the bumped version.
+   * Profile fields only: status, plan, verification, owner and slug never travel through `save`.
+   */
   save(organization: Organization): AsyncResult<Organization>;
+  /**
+   * Worker side (consumed `OrganizationVerified` / approved `VerificationDecided`): stamps
+   * `verified_at`. The first stamp wins, so redelivery is harmless. Supabase: `org_set_verified`
+   * (service role only).
+   */
+  markVerified(id: OrganizationId, at: Date): AsyncResult<Organization>;
+  /** Worker side (consumed `SubscriptionChanged`): mirrors the plan into `plan_code` (`org_set_plan_code`). */
+  setPlanCode(id: OrganizationId, planCode: string): AsyncResult<Organization>;
   listForUser(userId: UserId): AsyncResult<readonly OrganizationSummary[]>;
   getPublicProfile(slug: string): AsyncResult<PublicProfile | null>;
 }
@@ -120,13 +131,18 @@ export interface OnboardingStepCompletion {
 
 export interface OnboardingRepository {
   get(organizationId: OrganizationId): AsyncResult<OnboardingChecklist>;
-  /** Upserts the step and activates the organization once every required step is done (atomic). */
+  /**
+   * Upserts the step and activates the organization once every required step is done (atomic).
+   * The adapter owns the step catalogue and the required list (`ONBOARDING_STEPS` in memory,
+   * `app.org_required_onboarding_steps()` in SQL), so a caller can never shorten the gate; unknown
+   * keys fail with `OnboardingStepUnknown`. `at` is the completion time the in-memory adapter
+   * records; SQL stamps its own transaction time.
+   */
   completeStep(
     organizationId: OrganizationId,
     stepKey: string,
     data: Readonly<Record<string, unknown>>,
     at: Date,
-    requiredStepKeys: readonly string[],
   ): AsyncResult<OnboardingStepCompletion>;
 }
 

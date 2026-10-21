@@ -1,7 +1,8 @@
 -- pgTAP: organizations module. Tenant isolation for every new table, SQL function happy paths,
--- permission failures, last-owner rule, custom role validation, settings version conflicts.
+-- permission failures, last-owner rule (RPC and direct-write paths), custom role validation,
+-- settings version conflicts, server-held onboarding gate, worker-side setters.
 begin;
-select plan(110);
+select plan(151);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -17,6 +18,10 @@ select has_function('public', 'org_change_member_role', 'org_change_member_role 
 select has_function('public', 'org_remove_member', 'org_remove_member exists');
 select has_function('public', 'org_create_custom_role', 'org_create_custom_role exists');
 select has_function('public', 'org_request_verification', 'org_request_verification exists');
+select has_function('public', 'org_set_verified', 'org_set_verified exists');
+select has_function('public', 'org_set_plan_code', 'org_set_plan_code exists');
+select has_trigger('public', 'organization_members', 'organization_members_guard', 'organization_members has the direct-write guard');
+select has_trigger('public', 'roles', 'roles_guard', 'roles has the direct-write guard');
 
 -- -----------------------------------------------------------------------------
 -- Fixtures (superuser): two tenants, settings/onboarding/closure/verification rows for both
@@ -119,11 +124,18 @@ select is((select count(*) from public.organization_settings where organization_
 select is((select count(*) from public.organization_onboarding_steps where organization_id = :'org_c'::uuid), 4::bigint, 'creation seeds the checklist');
 select throws_like($$select public.org_create_organization('Dup', 'fresh-shop', 'starter', 'retail', '{}', null, 'Asia/Kolkata', null, '{}'::jsonb, '{}')$$, 'ORG_SLUG_TAKEN%', 'duplicate slug is refused');
 select throws_like($$select public.org_create_organization('Bad', 'Bad Slug', 'starter', 'retail', '{}', null, 'Asia/Kolkata', null, '{}'::jsonb, '{}')$$, 'ORG_SLUG_INVALID%', 'invalid slug is refused');
-select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'business_type', '{}', now(), array['business_type', 'profile', 'address']) ->> 'activated')::boolean, false, 'first required step does not activate');
-select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'profile', '{"x":1}', now(), array['business_type', 'profile', 'address']) ->> 'activated')::boolean, false, 'second required step does not activate');
-select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'address', '{}', now(), array['business_type', 'profile', 'address']) ->> 'activated')::boolean, true, 'last required step activates');
+select throws_like(format($$select public.org_create_organization('Odd', 'odd-steps', 'starter', 'retail', '{}', null, 'Asia/Kolkata', null, %L::jsonb, array['profile', 'ghost_step'])$$, :'defaults'), 'ORG_ONBOARDING_STEP_UNKNOWN%', 'creation refuses unknown checklist keys');
+-- The required-step list lives in SQL: an optional step alone never activates, whatever the caller sends
+select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'branding', '{}') ->> 'activated')::boolean, false, 'optional step does not activate');
+select is((select status from public.organizations where id = :'org_c'::uuid), 'onboarding', 'organization stays onboarding until the required steps are done');
+select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'business_type', '{}') ->> 'activated')::boolean, false, 'first required step does not activate');
+select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'profile', '{"x":1}') ->> 'activated')::boolean, false, 'second required step does not activate');
+select is((public.org_complete_onboarding_step(:'org_c'::uuid, 'address', '{}') ->> 'activated')::boolean, true, 'last required step activates');
 select is((select status from public.organizations where id = :'org_c'::uuid), 'active', 'organization is active after onboarding');
-select throws_like(format($$select public.org_complete_onboarding_step(%L, 'Bad Step', '{}', now(), '{}')$$, :'org_c'), 'ORG_ONBOARDING_STEP_UNKNOWN%', 'malformed step key is refused');
+select isnt((select completed_at from public.organization_onboarding_steps where organization_id = :'org_c'::uuid and step_key = 'address'), null, 'completion time is stamped by the server');
+select throws_like(format($$select public.org_complete_onboarding_step(%L, 'Bad Step', '{}')$$, :'org_c'), 'ORG_ONBOARDING_STEP_UNKNOWN%', 'malformed step key is refused');
+select throws_like(format($$select public.org_complete_onboarding_step(%L, 'ghost_step', '{}')$$, :'org_c'), 'ORG_ONBOARDING_STEP_UNKNOWN%', 'well-formed unknown step key is refused');
+select throws_like(format($$select public.org_complete_onboarding_step(%L, 'branding', '[]')$$, :'org_c'), 'VALIDATION_FAILED%', 'non-object step data is refused');
 select tests.clear_auth();
 
 select tests.authenticate_as_anon();
@@ -153,17 +165,19 @@ select id as admin_role from public.roles where organization_id is null and key 
 select id as owner_member_a from public.organization_members where organization_id = :'org_a'::uuid and user_id = :'owner_a'::uuid \gset
 
 select tests.authenticate_as(:'owner_a'::uuid);
-select public.org_invite_member(null, :'org_a'::uuid, 'orgs-hire@example.com', null, :'cashier_role'::uuid, array[:'branch_a'::uuid], 'tok' || repeat('a', 45), now() + interval '7 days') as invite_row \gset
+select public.org_invite_member(null, :'org_a'::uuid, 'orgs-hire@example.com', null, :'cashier_role'::uuid, array[:'branch_a'::uuid], now() + interval '7 days') as invite_row \gset
 select is(:'invite_row'::jsonb ->> 'status', 'pending', 'invite is created pending');
-select throws_like(format($$select public.org_invite_member(null, %L, 'ORGS-HIRE@example.com', null, %L, null, null, null)$$, :'org_a', :'cashier_role'), 'ORG_INVITE_ALREADY_PENDING%', 'duplicate pending invite is refused');
-select throws_like(format($$select public.org_invite_member(null, %L, 'x@example.com', null, %L, array[gen_random_uuid()], null, null)$$, :'org_a', :'cashier_role'), 'ORG_BRANCH_NOT_FOUND%', 'invite with foreign branch is refused');
-select throws_like(format($$select public.org_invite_member(null, %L, null, null, %L, null, null, null)$$, :'org_a', :'cashier_role'), 'ORG_INVITE_CONTACT_REQUIRED%', 'invite needs email or phone');
+select matches(:'invite_row'::jsonb ->> 'token', '^[0-9a-f]{48}$', 'invite token is generated server-side');
+select throws_like(format($$select public.org_invite_member(null, %L, 'ORGS-HIRE@example.com', null, %L, null, null)$$, :'org_a', :'cashier_role'), 'ORG_INVITE_ALREADY_PENDING%', 'duplicate pending invite is refused');
+select throws_like(format($$select public.org_invite_member(null, %L, 'x@example.com', null, %L, array[gen_random_uuid()], null)$$, :'org_a', :'cashier_role'), 'ORG_BRANCH_NOT_FOUND%', 'invite with foreign branch is refused');
+select throws_like(format($$select public.org_invite_member(null, %L, null, null, %L, null, null)$$, :'org_a', :'cashier_role'), 'ORG_INVITE_CONTACT_REQUIRED%', 'invite needs email or phone');
 select tests.clear_auth();
-select is((select payload ->> 'token' from public.outbox_events where name = 'MemberInvited' and payload ->> 'inviteId' = :'invite_row'::jsonb ->> 'id'), 'tok' || repeat('a', 45), 'MemberInvited event carries the token');
+select payload ->> 'token' as invite_token from public.outbox_events where name = 'MemberInvited' and payload ->> 'inviteId' = :'invite_row'::jsonb ->> 'id' \gset
+select is(:'invite_token', :'invite_row'::jsonb ->> 'token', 'MemberInvited event carries the token');
 
 select tests.create_user('orgs-hire@example.com') as hire \gset
 select tests.authenticate_as(:'hire'::uuid);
-select is(public.accept_invite('tok' || repeat('a', 45)), :'org_a'::uuid, 'invitee accepts and joins A');
+select is(public.accept_invite(:'invite_token'), :'org_a'::uuid, 'invitee accepts and joins A');
 select tests.clear_auth();
 select id as hire_member from public.organization_members where organization_id = :'org_a'::uuid and user_id = :'hire'::uuid \gset
 select is((select role_id from public.organization_members where id = :'hire_member'::uuid), :'cashier_role'::uuid, 'joined member holds the invited role');
@@ -172,7 +186,7 @@ select is((select role_id from public.organization_members where id = :'hire_mem
 select tests.create_user('orgs-admin@example.com') as admin_a \gset
 select tests.add_member(:'org_a'::uuid, :'admin_a'::uuid, 'admin') as admin_member \gset
 select tests.authenticate_as(:'admin_a'::uuid);
-select throws_like(format($$select public.org_invite_member(null, %L, 'co@example.com', null, %L, null, null, null)$$, :'org_a', :'owner_role'), 'FORBIDDEN%', 'admin cannot invite an owner');
+select throws_like(format($$select public.org_invite_member(null, %L, 'co@example.com', null, %L, null, null)$$, :'org_a', :'owner_role'), 'FORBIDDEN%', 'admin cannot invite an owner');
 select throws_like(format($$select public.org_change_member_role(%L, %L, %L)$$, :'org_a', :'hire_member', :'owner_role'), 'FORBIDDEN%', 'admin cannot promote to owner');
 select throws_like(format($$select public.org_create_custom_role(null, %L, 'sneaky', 'Sneaky', null, array['billing.manage'])$$, :'org_a'), 'FORBIDDEN%', 'admin cannot grant permissions they lack');
 select tests.clear_auth();
@@ -248,6 +262,73 @@ select is((select count(*) from public.verification_requests), 2::bigint, 'platf
 select tests.clear_auth();
 
 -- -----------------------------------------------------------------------------
+-- Worker-side setters behind the consumed events (OrganizationVerified / VerificationDecided ->
+-- verified_at, SubscriptionChanged -> plan_code): service role only, idempotent
+-- -----------------------------------------------------------------------------
+select tests.authenticate_as(:'owner_b'::uuid);
+select throws_ok(format($$select public.org_set_verified(%L, now())$$, :'org_b'), '42501', null, 'members cannot call org_set_verified');
+select throws_ok(format($$select public.org_set_plan_code(%L, 'enterprise')$$, :'org_b'), '42501', null, 'members cannot call org_set_plan_code');
+select tests.clear_auth();
+select is((public.org_set_verified(:'org_b'::uuid, '2026-05-01T00:00:00Z') ->> 'verified_at')::timestamptz, '2026-05-01T00:00:00Z'::timestamptz, 'service role stamps verified_at');
+select is((public.org_set_verified(:'org_b'::uuid, '2026-06-01T00:00:00Z') ->> 'verified_at')::timestamptz, '2026-05-01T00:00:00Z'::timestamptz, 'a second stamp keeps the first verification time');
+select is((select verified_at from public.organizations where id = :'org_b'::uuid), '2026-05-01T00:00:00Z'::timestamptz, 'verified_at is persisted');
+select is(public.org_set_plan_code(:'org_b'::uuid, 'enterprise') ->> 'plan_code', 'enterprise', 'service role mirrors the plan code');
+select is((select plan_code from public.organizations where id = :'org_b'::uuid), 'enterprise', 'plan_code is persisted');
+select throws_like($$select public.org_set_plan_code(gen_random_uuid(), 'enterprise')$$, 'ORG_NOT_FOUND%', 'unknown organization is reported');
+select throws_like(format($$select public.org_set_plan_code(%L, '')$$, :'org_b'), 'VALIDATION_FAILED%', 'empty plan code is refused');
+
+-- -----------------------------------------------------------------------------
+-- Direct table writes (the PostgREST path: foundation policies are `for all` on team.manage) re-apply
+-- the owner-of-record, last-owner, owner-role-assignment and permission-catalog rules
+-- -----------------------------------------------------------------------------
+select tests.create_user('orgs-direct-owner@example.com') as d_owner \gset
+select tests.create_org(:'d_owner'::uuid, 'orgs-direct') as org_d \gset
+select tests.create_user('orgs-direct-admin@example.com') as d_admin \gset
+select tests.add_member(:'org_d'::uuid, :'d_admin'::uuid, 'admin') as d_admin_member \gset
+select tests.create_user('orgs-direct-cashier@example.com') as d_cashier \gset
+select tests.add_member(:'org_d'::uuid, :'d_cashier'::uuid, 'cashier') as d_cashier_member \gset
+select tests.create_user('orgs-direct-newcomer@example.com') as d_newcomer \gset
+select id as d_owner_member from public.organization_members where organization_id = :'org_d'::uuid and user_id = :'d_owner'::uuid \gset
+select tests.authenticate_as(:'d_owner'::uuid);
+select public.org_create_custom_role(null, :'org_d'::uuid, 'shift_lead', 'Shift lead', null, array['pos.use']) ->> 'id' as d_role \gset
+select tests.clear_auth();
+
+select tests.authenticate_as(:'d_admin'::uuid);
+select throws_like(format($$update public.organization_members set role_id = %L where id = %L$$, :'owner_role', :'d_admin_member'), 'FORBIDDEN%', 'direct update cannot hand out the owner role');
+select is(app.has_permission(:'org_d'::uuid, '*'), false, 'admin still lacks the wildcard after the attempt');
+select throws_like(format($$insert into public.organization_members (organization_id, user_id, role_id, status) values (%L, %L, %L, 'active')$$, :'org_d', :'d_newcomer', :'owner_role'), 'FORBIDDEN%', 'direct insert cannot seat a new owner');
+select throws_like(format($$delete from public.organization_members where id = %L$$, :'d_owner_member'), 'ORG_OWNER_CANNOT_BE_REMOVED%', 'direct delete cannot remove the owner of record');
+select throws_like(format($$update public.organization_members set status = 'suspended' where id = %L$$, :'d_owner_member'), 'ORG_OWNER_CANNOT_BE_REMOVED%', 'direct update cannot suspend the owner of record');
+select throws_like(format($$update public.roles set permissions = array['*', 'ghost.key'] where id = %L$$, :'d_role'), 'ORG_UNKNOWN_PERMISSION%', 'direct role update cannot grant the wildcard');
+select throws_like(format($$update public.roles set permissions = array['billing.manage'] where id = %L$$, :'d_role'), 'FORBIDDEN%', 'direct role update cannot grant permissions the author lacks');
+select throws_like(format($$insert into public.roles (organization_id, key, name, is_system, permissions) values (%L, 'ghost', 'Ghost', false, array['ghost.key'])$$, :'org_d'), 'ORG_UNKNOWN_PERMISSION%', 'direct role insert validates permission keys');
+select throws_like(format($$insert into public.roles (organization_id, key, name, is_system, permissions) values (%L, 'admin', 'Admin again', false, array['pos.use'])$$, :'org_d'), 'ORG_ROLE_KEY_TAKEN%', 'direct role insert cannot shadow a system role key');
+-- What the production SuspendMember / SetMemberBranches path does still works for ordinary seats
+update public.organization_members set status = 'suspended', branch_ids = array[tests.default_branch(:'org_d'::uuid)] where id = :'d_cashier_member'::uuid;
+select is((select status from public.organization_members where id = :'d_cashier_member'::uuid), 'suspended', 'direct suspension of an ordinary member still works');
+update public.roles set permissions = array['pos.use', 'invoice.view', 'pos.use'] where id = :'d_role'::uuid;
+select is((select permissions from public.roles where id = :'d_role'::uuid), array['invoice.view', 'pos.use'], 'direct role update is normalised against the catalog');
+select tests.clear_auth();
+
+-- A second owner lets the founder step down through the direct path; the remaining owner is then protected
+select tests.create_user('orgs-direct-coowner@example.com') as d_coowner \gset
+select tests.add_member(:'org_d'::uuid, :'d_coowner'::uuid, 'owner') as d_coowner_member \gset
+update public.organization_members set role_id = :'d_role'::uuid where id = :'d_cashier_member'::uuid;
+select tests.authenticate_as(:'d_owner'::uuid);
+update public.organization_members set role_id = :'admin_role'::uuid where id = :'d_owner_member'::uuid;
+select is((select role_id from public.organization_members where id = :'d_owner_member'::uuid), :'admin_role'::uuid, 'owner steps down directly while another owner exists');
+select throws_like(format($$update public.organization_members set status = 'suspended' where id = %L$$, :'d_coowner_member'), 'ORG_LAST_OWNER_REQUIRED%', 'direct update cannot suspend the last owner');
+select throws_like(format($$update public.organization_members set role_id = %L where id = %L$$, :'cashier_role', :'d_coowner_member'), 'ORG_LAST_OWNER_REQUIRED%', 'direct update cannot demote the last owner');
+select throws_like(format($$delete from public.organization_members where id = %L$$, :'d_coowner_member'), 'ORG_LAST_OWNER_REQUIRED%', 'direct delete cannot remove the last owner');
+select throws_like(format($$update public.organization_members set role_id = %L where id = %L$$, :'owner_role', :'d_owner_member'), 'FORBIDDEN%', 'demoted founder cannot promote self back directly');
+select throws_like(format($$update public.organization_members set organization_id = %L where id = %L$$, :'org_a', :'d_owner_member'), 'FORBIDDEN%', 'a seat cannot be moved to another organization');
+select throws_like(format($$delete from public.roles where id = %L$$, :'d_role'), 'ORG_ROLE_IN_USE%', 'direct delete cannot remove a role that is in use');
+select tests.clear_auth();
+-- Definer functions and the service context are exempt: the SQL functions enforce their own rules
+update public.organization_members set role_id = :'owner_role'::uuid where id = :'d_owner_member'::uuid;
+select is((select role_id from public.organization_members where id = :'d_owner_member'::uuid), :'owner_role'::uuid, 'service context bypasses the direct-write guard');
+
+-- -----------------------------------------------------------------------------
 -- Closure
 -- -----------------------------------------------------------------------------
 select tests.authenticate_as(:'admin_a'::uuid);
@@ -265,9 +346,16 @@ select public.org_request_closure(null, :'org_a'::uuid, now() + interval '30 day
 select (:'closure_row2'::jsonb ->> 'id') as closure_a2 \gset
 select throws_ok(format($$select public.org_complete_closure(%L, %L)$$, :'closure_a2', gen_random_uuid()), '42501', null, 'members cannot complete closure');
 select tests.clear_auth();
-select is(public.org_complete_closure(:'closure_a2'::uuid, gen_random_uuid()) ->> 'status', 'completed', 'service role completes closure');
+select tests.authenticate_as(:'padmin'::uuid);
+select is(public.org_complete_closure(:'closure_a2'::uuid, gen_random_uuid()) ->> 'status', 'completed', 'platform admin completes closure');
+select tests.clear_auth();
 select is((select status from public.organizations where id = :'org_a'::uuid), 'closed', 'organization is closed after the export');
 select throws_like(format($$select public.org_complete_closure(%L, %L)$$, :'closure_a2', gen_random_uuid()), 'INVALID_STATE_TRANSITION%', 'completing twice is refused');
+select tests.authenticate_as(:'owner_b'::uuid);
+select public.org_request_closure(null, :'org_b'::uuid, null) ->> 'id' as closure_b2 \gset
+select tests.clear_auth();
+select is(public.org_complete_closure(:'closure_b2'::uuid, gen_random_uuid()) ->> 'status', 'completed', 'service role (export worker) completes closure');
+select is((select status from public.organizations where id = :'org_b'::uuid), 'closed', 'worker completion closes the organization');
 
 select * from finish();
 rollback;

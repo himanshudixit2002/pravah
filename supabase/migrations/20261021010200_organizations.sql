@@ -212,6 +212,141 @@ end $$;
 
 revoke all on function app.org_require_permission(uuid, text), app.org_check_settings(jsonb), app.org_check_permissions(uuid, text[]) from public;
 
+-- Mirror of domain/onboarding.ts (ONBOARDING_STEPS). Held server-side so a caller cannot activate an
+-- organization with a required-step list of their own choosing; keep both lists in sync.
+create or replace function app.org_onboarding_step_keys() returns text[]
+language sql immutable as $$
+  select array['business_type', 'profile', 'branding', 'tax_details', 'address', 'opening_hours',
+               'payout_details', 'first_product', 'first_invoice', 'first_campaign']
+$$;
+
+create or replace function app.org_required_onboarding_steps() returns text[]
+language sql immutable as $$ select array['business_type', 'profile', 'address'] $$;
+
+-- -----------------------------------------------------------------------------
+-- Direct-write guards. RLS is row-level: a manager with team.manage could otherwise promote
+-- themselves to owner, delete the owner of record, suspend the last owner or hand a custom role the
+-- wildcard straight through PostgREST. These triggers re-apply the rules of org_change_member_role,
+-- org_remove_member and app.org_check_permissions for `authenticated` callers. SQL functions run as
+-- their owner, and platform admins / the service role are exempt (same shape as org_protect_columns).
+-- The checks live in definer helpers so they never depend on what RLS lets the caller see.
+-- -----------------------------------------------------------------------------
+create or replace function app.org_guard_member_write(
+  p_op text, p_old public.organization_members, p_new public.organization_members
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_org uuid := coalesce(p_new.organization_id, p_old.organization_id);
+  v_owner_role uuid;
+  v_owner_of_record uuid;
+  v_leaves_owner_seat boolean := false;
+begin
+  select id into v_owner_role from public.roles where organization_id is null and key = 'owner';
+  select owner_user_id into v_owner_of_record from public.organizations where id = v_org;
+  if p_op <> 'DELETE' then
+    if p_op = 'UPDATE' and (p_new.organization_id <> p_old.organization_id or p_new.user_id <> p_old.user_id) then
+      raise exception 'FORBIDDEN: a seat cannot move to another organization or user' using errcode = '42501';
+    end if;
+    if not exists (select 1 from public.roles where id = p_new.role_id and (organization_id is null or organization_id = v_org)) then
+      raise exception 'ORG_ROLE_NOT_FOUND: %', p_new.role_id;
+    end if;
+    if p_new.role_id = v_owner_role and (p_op = 'INSERT' or p_old.role_id <> v_owner_role)
+       and not app.has_permission(v_org, '*') then
+      raise exception 'FORBIDDEN: only an owner can assign the owner role' using errcode = '42501';
+    end if;
+  end if;
+  if p_op = 'INSERT' then
+    return;
+  end if;
+  -- Removal, suspension and demotion rules (p_old exists from here on).
+  if p_old.user_id = v_owner_of_record
+     and (p_op = 'DELETE' or (p_old.status = 'active' and p_new.status <> 'active')) then
+    raise exception 'ORG_OWNER_CANNOT_BE_REMOVED: owner of record';
+  end if;
+  if p_old.role_id = v_owner_role and p_old.status = 'active' then
+    v_leaves_owner_seat := p_op = 'DELETE' or p_new.role_id <> v_owner_role or p_new.status <> 'active';
+  end if;
+  if v_leaves_owner_seat and not exists (
+    select 1 from public.organization_members
+    where organization_id = v_org and status = 'active' and role_id = v_owner_role and id <> p_old.id) then
+    raise exception 'ORG_LAST_OWNER_REQUIRED: %',
+      case when p_op = 'DELETE' then 'remove' when p_new.role_id <> v_owner_role then 'demote' else 'suspend' end;
+  end if;
+end $$;
+
+-- Returns the normalised permission set for inserts/updates (null for deletes).
+create or replace function app.org_guard_role_write(p_op text, p_old public.roles, p_new public.roles) returns text[]
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_op = 'DELETE' then
+    if p_old.is_system then
+      raise exception 'ORG_SYSTEM_ROLE_IMMUTABLE: %', p_old.key;
+    end if;
+    if exists (select 1 from public.organization_members where role_id = p_old.id)
+       or exists (select 1 from public.organization_invites where role_id = p_old.id and status = 'pending') then
+      raise exception 'ORG_ROLE_IN_USE: %', p_old.key;
+    end if;
+    return null;
+  end if;
+  if p_new.is_system or p_new.organization_id is null
+     or (p_op = 'UPDATE' and (p_old.is_system or p_new.organization_id <> p_old.organization_id)) then
+    raise exception 'FORBIDDEN: built-in roles are managed by the platform' using errcode = '42501';
+  end if;
+  if p_new.key !~ '^[a-z][a-z0-9_]{1,39}$' then
+    raise exception 'VALIDATION_FAILED: key must be 2-40 lowercase letters, digits or underscores';
+  end if;
+  if exists (select 1 from public.roles where organization_id is null and key = p_new.key) then
+    raise exception 'ORG_ROLE_KEY_TAKEN: %', p_new.key;
+  end if;
+  return app.org_check_permissions(p_new.organization_id, p_new.permissions);
+end $$;
+
+-- The trigger functions stay invoker-rights so current_user tells a direct write from a definer call.
+create or replace function app.org_members_guard() returns trigger
+language plpgsql as $$
+begin
+  if current_user = 'authenticated' and not app.is_platform_admin() then
+    perform app.org_guard_member_write(tg_op, old, new);
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end $$;
+
+create or replace function app.org_roles_guard() returns trigger
+language plpgsql as $$
+begin
+  if current_user = 'authenticated' and not app.is_platform_admin() then
+    if tg_op = 'DELETE' then
+      perform app.org_guard_role_write(tg_op, old, new);
+    else
+      new.permissions := app.org_guard_role_write(tg_op, old, new);
+    end if;
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end $$;
+
+revoke all on function
+  app.org_onboarding_step_keys(), app.org_required_onboarding_steps(),
+  app.org_guard_member_write(text, public.organization_members, public.organization_members),
+  app.org_guard_role_write(text, public.roles, public.roles)
+from public;
+grant execute on function
+  app.org_guard_member_write(text, public.organization_members, public.organization_members),
+  app.org_guard_role_write(text, public.roles, public.roles)
+to authenticated;
+
+drop trigger if exists organization_members_guard on public.organization_members;
+create trigger organization_members_guard before insert or update or delete on public.organization_members
+  for each row execute function app.org_members_guard();
+drop trigger if exists roles_guard on public.roles;
+create trigger roles_guard before insert or update or delete on public.roles
+  for each row execute function app.org_roles_guard();
+
 -- -----------------------------------------------------------------------------
 -- Public reads
 -- -----------------------------------------------------------------------------
@@ -272,6 +407,7 @@ declare
   v_user uuid := auth.uid();
   v_org uuid;
   v_branch uuid;
+  v_bad_steps text;
 begin
   if v_user is null then
     raise exception 'UNAUTHENTICATED' using errcode = '28000';
@@ -283,6 +419,11 @@ begin
     raise exception 'ORG_SLUG_TAKEN: %', p_slug;
   end if;
   perform app.org_check_settings(p_settings);
+  select string_agg(s, ', ') into v_bad_steps
+  from unnest(coalesce(p_onboarding_steps, '{}')) s where not (s = any (app.org_onboarding_step_keys()));
+  if v_bad_steps is not null then
+    raise exception 'ORG_ONBOARDING_STEP_UNKNOWN: %', v_bad_steps;
+  end if;
   begin
     v_org := public.create_organization(
       p_display_name, p_slug, coalesce(p_plan_code, 'starter'), coalesce(p_business_type, 'retail'),
@@ -391,28 +532,28 @@ begin
 end $$;
 
 -- Upserts the step; when every required step is done an onboarding organization becomes active.
-create or replace function public.org_complete_onboarding_step(
-  p_org uuid,
-  p_step text,
-  p_data jsonb,
-  p_at timestamptz,
-  p_required_steps text[]
-) returns jsonb
+-- The step catalogue, the required list and the completion time are the server's: the caller only
+-- names a known step and attaches its data.
+drop function if exists public.org_complete_onboarding_step(uuid, text, jsonb, timestamptz, text[]);
+create or replace function public.org_complete_onboarding_step(p_org uuid, p_step text, p_data jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_user uuid; v_status text; v_activated boolean := false;
 begin
   v_user := app.org_require_permission(p_org, 'organization.manage');
-  if p_step !~ '^[a-z_]{2,40}$' then
-    raise exception 'ORG_ONBOARDING_STEP_UNKNOWN: %', p_step;
+  if p_step is null or not (p_step = any (app.org_onboarding_step_keys())) then
+    raise exception 'ORG_ONBOARDING_STEP_UNKNOWN: %', coalesce(p_step, '<null>');
+  end if;
+  if p_data is not null and jsonb_typeof(p_data) <> 'object' then
+    raise exception 'VALIDATION_FAILED: step data must be an object';
   end if;
   insert into public.organization_onboarding_steps (organization_id, step_key, completed_at, data, created_by, updated_by)
-  values (p_org, p_step, coalesce(p_at, now()), coalesce(p_data, '{}'), v_user, v_user)
+  values (p_org, p_step, now(), coalesce(p_data, '{}'), v_user, v_user)
   on conflict (organization_id, step_key) do update
     set completed_at = coalesce(public.organization_onboarding_steps.completed_at, excluded.completed_at),
         data = excluded.data, updated_by = v_user;
   select status into v_status from public.organizations where id = p_org for update;
   if v_status = 'onboarding' and not exists (
-    select 1 from unnest(coalesce(p_required_steps, '{}')) r
+    select 1 from unnest(app.org_required_onboarding_steps()) r
     where not exists (
       select 1 from public.organization_onboarding_steps s
       where s.organization_id = p_org and s.step_key = r and s.completed_at is not null)) then
@@ -467,6 +608,10 @@ end $$;
 -- -----------------------------------------------------------------------------
 -- Team
 -- -----------------------------------------------------------------------------
+-- The accept token is always generated here (never taken from the caller, so a team manager cannot
+-- plant a guessable one). Core functions only: two strong-random uuids hashed, 48 hex characters,
+-- so the function does not depend on where pgcrypto is installed.
+drop function if exists public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], text, timestamptz);
 create or replace function public.org_invite_member(
   p_id uuid,
   p_org uuid,
@@ -474,11 +619,12 @@ create or replace function public.org_invite_member(
   p_phone text,
   p_role_id uuid,
   p_branch_ids uuid[],
-  p_token text,
   p_expires_at timestamptz
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare v_user uuid; v_role public.roles%rowtype; v_invite public.organization_invites%rowtype;
+declare
+  v_user uuid; v_role public.roles%rowtype; v_invite public.organization_invites%rowtype;
+  v_token text := left(encode(sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text, 'UTF8')), 'hex'), 48);
 begin
   v_user := app.org_require_permission(p_org, 'team.manage');
   if p_email is null and p_phone is null then
@@ -505,7 +651,7 @@ begin
   end if;
   insert into public.organization_invites (id, organization_id, email, phone, role_id, branch_ids, token, expires_at, invited_by, created_by, updated_by)
   values (coalesce(p_id, gen_random_uuid()), p_org, p_email, p_phone, p_role_id, p_branch_ids,
-          coalesce(p_token, encode(gen_random_bytes(24), 'hex')), coalesce(p_expires_at, now() + interval '7 days'), v_user, v_user, v_user)
+          v_token, coalesce(p_expires_at, now() + interval '7 days'), v_user, v_user, v_user)
   returning * into v_invite;
   perform app.append_event('MemberInvited', 1, p_org, v_user, jsonb_build_object(
     'organizationId', p_org, 'inviteId', v_invite.id, 'email', v_invite.email::text, 'phone', v_invite.phone,
@@ -693,11 +839,15 @@ begin
   return to_jsonb(v_req);
 end $$;
 
--- Worker side (service role): the export finished, attach it and close the organization.
+-- The export finished: attach it and close the organization. The export worker calls this with the
+-- service role (no uid); a signed-in caller must be a platform admin.
 create or replace function public.org_complete_closure(p_request_id uuid, p_export_file_id uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_req public.organization_closure_requests%rowtype;
 begin
+  if auth.uid() is not null and not app.is_platform_admin() then
+    raise exception 'FORBIDDEN: platform admin required' using errcode = '42501';
+  end if;
   select * into v_req from public.organization_closure_requests where id = p_request_id for update;
   if not found then
     raise exception 'ORG_CLOSURE_NOT_FOUND: %', p_request_id;
@@ -713,15 +863,68 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
+-- Worker side (service role): decisions other contexts made, persisted by the consumed-event
+-- handlers. `organizations.markVerified` / `applyVerificationDecision` call org_set_verified (the
+-- first stamp wins, so redelivery is harmless); `organizations.syncPlanCode` calls org_set_plan_code.
+-- Profile saves through PostgREST never touch these columns (org_protect_columns).
+-- -----------------------------------------------------------------------------
+create or replace function public.org_set_verified(p_org uuid, p_at timestamptz) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_row public.organizations%rowtype;
+begin
+  update public.organizations set verified_at = coalesce(verified_at, p_at, now())
+  where id = p_org and deleted_at is null returning * into v_row;
+  if not found then
+    raise exception 'ORG_NOT_FOUND: %', p_org;
+  end if;
+  return to_jsonb(v_row);
+end $$;
+
+create or replace function public.org_set_plan_code(p_org uuid, p_plan_code text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_row public.organizations%rowtype;
+begin
+  if p_plan_code is null or length(trim(p_plan_code)) = 0 then
+    raise exception 'VALIDATION_FAILED: plan code is required';
+  end if;
+  update public.organizations set plan_code = p_plan_code
+  where id = p_org and deleted_at is null returning * into v_row;
+  if not found then
+    raise exception 'ORG_NOT_FOUND: %', p_org;
+  end if;
+  return to_jsonb(v_row);
+end $$;
+
+-- -----------------------------------------------------------------------------
 -- Grants: user-facing functions to authenticated, worker functions to service_role only
 -- -----------------------------------------------------------------------------
 revoke all on function
   public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[]),
   public.org_update_settings(uuid, text, jsonb, integer, jsonb),
   public.org_mark_sample_data_loaded(uuid, timestamptz, jsonb),
-  public.org_complete_onboarding_step(uuid, text, jsonb, timestamptz, text[]),
+  public.org_complete_onboarding_step(uuid, text, jsonb),
   public.org_create_branch(uuid, uuid, text, text, jsonb, double precision, double precision, text, text, jsonb, text),
-  public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], text, timestamptz),
+  public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], timestamptz),
+  public.org_change_member_role(uuid, uuid, uuid),
+  public.org_remove_member(uuid, uuid),
+  public.org_create_custom_role(uuid, uuid, text, text, text, text[]),
+  public.org_update_custom_role(uuid, uuid, text, text, text[], integer),
+  public.org_delete_custom_role(uuid, uuid),
+  public.org_request_verification(uuid, uuid, uuid[], text),
+  public.org_request_closure(uuid, uuid, timestamptz),
+  public.org_cancel_closure(uuid, uuid),
+  public.org_complete_closure(uuid, uuid),
+  public.org_set_verified(uuid, timestamptz),
+  public.org_set_plan_code(uuid, text)
+from public;
+
+grant execute on function
+  public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[]),
+  public.org_update_settings(uuid, text, jsonb, integer, jsonb),
+  public.org_mark_sample_data_loaded(uuid, timestamptz, jsonb),
+  public.org_complete_onboarding_step(uuid, text, jsonb),
+  public.org_create_branch(uuid, uuid, text, text, jsonb, double precision, double precision, text, text, jsonb, text),
+  public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], timestamptz),
   public.org_change_member_role(uuid, uuid, uuid),
   public.org_remove_member(uuid, uuid),
   public.org_create_custom_role(uuid, uuid, text, text, text, text[]),
@@ -731,23 +934,7 @@ revoke all on function
   public.org_request_closure(uuid, uuid, timestamptz),
   public.org_cancel_closure(uuid, uuid),
   public.org_complete_closure(uuid, uuid)
-from public;
-
-grant execute on function
-  public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[]),
-  public.org_update_settings(uuid, text, jsonb, integer, jsonb),
-  public.org_mark_sample_data_loaded(uuid, timestamptz, jsonb),
-  public.org_complete_onboarding_step(uuid, text, jsonb, timestamptz, text[]),
-  public.org_create_branch(uuid, uuid, text, text, jsonb, double precision, double precision, text, text, jsonb, text),
-  public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], text, timestamptz),
-  public.org_change_member_role(uuid, uuid, uuid),
-  public.org_remove_member(uuid, uuid),
-  public.org_create_custom_role(uuid, uuid, text, text, text, text[]),
-  public.org_update_custom_role(uuid, uuid, text, text, text[], integer),
-  public.org_delete_custom_role(uuid, uuid),
-  public.org_request_verification(uuid, uuid, uuid[], text),
-  public.org_request_closure(uuid, uuid, timestamptz),
-  public.org_cancel_closure(uuid, uuid)
 to authenticated, service_role;
 
-grant execute on function public.org_complete_closure(uuid, uuid) to service_role;
+-- Consumed-event setters: only the worker (service role) persists other contexts' decisions.
+grant execute on function public.org_set_verified(uuid, timestamptz), public.org_set_plan_code(uuid, text) to service_role;

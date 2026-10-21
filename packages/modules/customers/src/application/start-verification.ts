@@ -1,0 +1,42 @@
+import { asId, ok, type ActorContext, type AsyncResult, type UserId } from '@pravah/kernel';
+import { type CustomersDeps } from './deps';
+import { toLinkVerificationDto } from './dto';
+import { type Contact } from '../domain/contact';
+import { createLinkVerification, generateOtp, otpHashInput } from '../domain/link-verification';
+import { type LinkVerificationDto } from '../contracts';
+
+/**
+ * Shared by `StartLinkVerification` and `LinkByInvoiceQr`: mints a code, stores only its salted hash
+ * (rate limit enforced by the repository) and sends the code to the contact. Runs server-side only:
+ * the code must never reach the client that will later type it.
+ */
+export async function startVerification(
+  deps: CustomersDeps,
+  userId: UserId,
+  contact: Contact,
+  ctx: ActorContext,
+): AsyncResult<LinkVerificationDto> {
+  const id = asId<'LinkVerificationId'>(deps.ids.next());
+  const otp = generateOtp(deps.random);
+  const otpHash = await deps.hasher.sha256Hex(otpHashInput(id, otp));
+  const verification = createLinkVerification({
+    id,
+    userId,
+    contact,
+    otpHash,
+    now: ctx.clock.now(),
+    ttlSeconds: deps.config.otpTtlSeconds,
+    maxAttempts: deps.config.maxOtpAttempts,
+  });
+  const started = await deps.links.start(verification);
+  if (!started.ok) return started;
+  const sent = await deps.sender.sendOtp({
+    contact,
+    otp,
+    expiresAt: verification.expiresAt,
+    purpose: 'link',
+  });
+  if (!sent.ok) return sent;
+  ctx.logger.info('link verification started', { verificationId: id, contactType: contact.type });
+  return ok(toLinkVerificationDto(started.value));
+}

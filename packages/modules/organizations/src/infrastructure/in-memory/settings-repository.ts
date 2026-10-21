@@ -9,7 +9,12 @@ import {
   type OnboardingStepCompletion,
   type SettingsRepository,
 } from '../../domain/ports';
-import { OnboardingChecklist } from '../../domain/onboarding';
+import {
+  OnboardingChecklist,
+  REQUIRED_ONBOARDING_STEP_KEYS,
+  isOnboardingStepKey,
+} from '../../domain/onboarding';
+import { OrganizationErrors } from '../../domain/errors';
 import { type InMemoryOrganizationsDatabase, type SettingsRow } from './database';
 
 function toSettings(row: SettingsRow): OrganizationSettings {
@@ -134,15 +139,18 @@ export class InMemoryOnboardingRepository implements OnboardingRepository {
     );
   }
 
+  /** Mirrors `org_complete_onboarding_step`: the step catalogue and the required list are not inputs. */
   completeStep(
     organizationId: OrganizationId,
     stepKey: string,
     data: Readonly<Record<string, unknown>>,
     at: Date,
-    requiredStepKeys: readonly string[],
   ): AsyncResult<OnboardingStepCompletion> {
     const org = this.db.organizations.get(organizationId);
     if (!org) return Promise.resolve(err(CommonErrors.NotFound({ organizationId })));
+    if (!isOnboardingStepKey(stepKey)) {
+      return Promise.resolve(err(OrganizationErrors.OnboardingStepUnknown({ step: stepKey })));
+    }
     const rows = this.db.onboarding.get(organizationId) ?? [];
     const existing = rows.find((r) => r.key === stepKey);
     const next = existing
@@ -150,7 +158,7 @@ export class InMemoryOnboardingRepository implements OnboardingRepository {
       : [...rows, { key: stepKey, completedAt: at, data }];
     this.db.onboarding.set(organizationId, next);
     const done = new Set(next.filter((r) => r.completedAt !== null).map((r) => r.key));
-    const allRequired = requiredStepKeys.every((k) => done.has(k));
+    const allRequired = REQUIRED_ONBOARDING_STEP_KEYS.every((k) => done.has(k));
     let activated = false;
     if (allRequired && org.status === 'onboarding') {
       this.db.organizations.set(organizationId, {

@@ -93,6 +93,28 @@ export const organizationRepositoryContract: ContractSuite<OrganizationRepositor
     });
   });
 
+  it('stamps verification and mirrors the plan outside the profile save', async () => {
+    const { repository, ownerUserId } = await factory();
+    const created = await repository.create(draft('worker-writes', ownerUserId));
+    if (!created.ok) throw new Error('setup');
+    const id = created.value.organization.id;
+    const first = new Date('2026-05-01T00:00:00.000Z');
+    const verified = await repository.markVerified(id, first);
+    expect(verified.ok && verified.value.isVerified).toBe(true);
+    const again = await repository.markVerified(id, new Date('2026-06-01T00:00:00.000Z'));
+    expect(again.ok && again.value.props.verifiedAt?.toISOString()).toBe(first.toISOString());
+    const planned = await repository.setPlanCode(id, 'growth');
+    expect(planned.ok && planned.value.props.planCode).toBe('growth');
+    const stored = await repository.findById(id);
+    expect(stored.ok && stored.value?.props.planCode).toBe('growth');
+    expect(stored.ok && stored.value?.props.verifiedAt?.toISOString()).toBe(first.toISOString());
+    const missing = await repository.setPlanCode(
+      asId<'OrganizationId'>('00000000-0000-4000-8000-0000000000ff'),
+      'growth',
+    );
+    expect(!missing.ok && missing.error.code).toBe('ORG_NOT_FOUND');
+  });
+
   it('exposes a public profile only for active organizations', async () => {
     const { repository, ownerUserId } = await factory();
     const created = await repository.create(draft('not-yet-public', ownerUserId));

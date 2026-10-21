@@ -1,6 +1,6 @@
 import { ok, requirePermission, type ActorContext, type AsyncResult } from '@pravah/kernel';
 import { RemoveMemberInputSchema, type RemoveMemberInput } from '../contracts/inputs';
-import { PERMISSIONS } from './access';
+import { PERMISSIONS, checkVersion } from './access';
 import { type OrganizationsDeps } from './deps';
 import { publishFrom } from './events';
 import { guardOwner, loadMember } from './member-access';
@@ -22,6 +22,14 @@ export class RemoveMemberUseCase {
     if (!parsed.ok) return parsed;
     const member = await loadMember(this.deps, ctx, parsed.value.memberId);
     if (!member.ok) return member;
+    if (parsed.value.expectedVersion !== undefined) {
+      const version = checkVersion(
+        member.value.membership.props.version,
+        parsed.value.expectedVersion,
+        'member',
+      );
+      if (!version.ok) return version;
+    }
     const guarded = await guardOwner(
       this.deps,
       member.value.organization.id,

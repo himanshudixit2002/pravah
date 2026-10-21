@@ -98,20 +98,18 @@ export class SupabaseOnboardingRepository implements OnboardingRepository {
     return ok(OnboardingChecklist.rehydrate(rows.value.map(toOnboardingRow)));
   }
 
+  /** `org_complete_onboarding_step` holds the required-step list and stamps its own time; `at` is unused here. */
   async completeStep(
     organizationId: OrganizationId,
     stepKey: string,
     data: Readonly<Record<string, unknown>>,
-    at: Date,
-    requiredStepKeys: readonly string[],
+    _at: Date,
   ): AsyncResult<OnboardingStepCompletion> {
     const row = await one(
       this.supabase.rpc('org_complete_onboarding_step', {
         p_org: organizationId,
         p_step: stepKey,
         p_data: data,
-        p_at: at.toISOString(),
-        p_required_steps: [...requiredStepKeys],
       }),
       OnboardingCompletionRowSchema,
     );

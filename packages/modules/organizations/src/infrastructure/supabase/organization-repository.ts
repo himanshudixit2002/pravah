@@ -94,6 +94,28 @@ export class SupabaseOrganizationRepository implements OrganizationRepository {
     return ok(Organization.rehydrate(toOrganizationProps(row.value)));
   }
 
+  markVerified(id: OrganizationId, at: Date): AsyncResult<Organization> {
+    return this.setViaFunction('org_set_verified', { p_org: id, p_at: at.toISOString() });
+  }
+
+  setPlanCode(id: OrganizationId, planCode: string): AsyncResult<Organization> {
+    return this.setViaFunction('org_set_plan_code', { p_org: id, p_plan_code: planCode });
+  }
+
+  /**
+   * The lifecycle columns are protected from PostgREST writes (`app.org_protect_columns`), so the
+   * consumed-event handlers go through service-role functions that return the updated row.
+   */
+  private async setViaFunction(
+    fn: 'org_set_verified' | 'org_set_plan_code',
+    args: Readonly<Record<string, unknown>>,
+  ): AsyncResult<Organization> {
+    const row = await one(this.supabase.rpc(fn, args), OrganizationRowSchema);
+    if (!row.ok) return row;
+    if (row.value === null) return err(mapSupabaseError({ message: `${fn} returned no row` }));
+    return ok(Organization.rehydrate(toOrganizationProps(row.value)));
+  }
+
   async listForUser(userId: UserId): AsyncResult<readonly OrganizationSummary[]> {
     const rows = await many(
       this.supabase

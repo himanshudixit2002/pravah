@@ -1,0 +1,79 @@
+import { ok, systemClock, type AsyncResult, type Clock } from '@pravah/kernel';
+import { toIsoDate } from '../../domain/iso-date';
+import {
+  type RateScheduleFilter,
+  type RateScheduleRepository,
+  type UpsertRateOptions,
+} from '../../domain/ports';
+import { type RateScheduleEntry } from '../../domain/rate-schedule';
+import { FUNCTIONS, TABLES, type SupabaseLike } from './client';
+import { failed } from './errors';
+import { RateRowSchema, parseRow, parseRows, toRateEntry } from './rows';
+
+const COLUMNS =
+  'id, hsn_sac, rate_bp, cess_bp, effective_from, effective_to, description, is_service';
+
+export interface SupabaseRateScheduleOptions {
+  readonly clock?: Clock | undefined;
+  readonly timeZone?: string | undefined;
+}
+
+/** Reads go through PostgREST (public rows); the lookup and the admin upsert are SQL functions. */
+export class SupabaseRateScheduleRepository implements RateScheduleRepository {
+  private readonly clock: Clock;
+  private readonly timeZone: string | undefined;
+
+  constructor(
+    private readonly db: SupabaseLike,
+    options: SupabaseRateScheduleOptions = {},
+  ) {
+    this.clock = options.clock ?? systemClock;
+    this.timeZone = options.timeZone;
+  }
+
+  async rateFor(hsnSac: string, onDate: Date): AsyncResult<RateScheduleEntry | null> {
+    const { data, error } = await this.db.rpc(FUNCTIONS.rateFor, {
+      p_hsn_sac: hsnSac.replace(/\s+/g, ''),
+      p_on: toIsoDate(onDate, this.timeZone),
+    });
+    if (error) return failed(error);
+    if (data === null) return ok(null);
+    const row = parseRow(RateRowSchema, data);
+    return row.ok ? ok(toRateEntry(row.value)) : row;
+  }
+
+  async list(filter: RateScheduleFilter): AsyncResult<readonly RateScheduleEntry[]> {
+    let query = this.db.from(TABLES.rateSchedule).select(COLUMNS);
+    if (filter.hsnSac !== undefined)
+      query = query.like('hsn_sac', `${filter.hsnSac.replace(/\s+/g, '')}%`);
+    const onDate = filter.onDate ? toIsoDate(filter.onDate, this.timeZone) : null;
+    if (onDate !== null) query = query.lte('effective_from', onDate);
+    const floor = onDate ?? toIsoDate(this.clock.now(), this.timeZone);
+    if (onDate !== null || filter.includeExpired !== true) {
+      query = query.or(`effective_to.is.null,effective_to.gte.${floor}`);
+    }
+    const { data, error } = await query.order('hsn_sac').order('effective_from');
+    if (error) return failed(error);
+    const rows = parseRows(RateRowSchema, data);
+    return rows.ok ? ok(rows.value.map(toRateEntry)) : rows;
+  }
+
+  async upsert(
+    entry: RateScheduleEntry,
+    options: UpsertRateOptions,
+  ): AsyncResult<RateScheduleEntry> {
+    const { data, error } = await this.db.rpc(FUNCTIONS.adminUpsertRate, {
+      p_id: entry.id,
+      p_hsn_sac: entry.hsnSac,
+      p_rate_bp: Number(entry.rateBasisPoints),
+      p_cess_bp: Number(entry.cessBasisPoints),
+      p_effective_from: entry.effectiveFrom,
+      p_effective_to: entry.effectiveTo,
+      p_description: entry.description,
+      p_close_previous: options.closePrevious,
+    });
+    if (error) return failed(error);
+    const row = parseRow(RateRowSchema, data);
+    return row.ok ? ok(toRateEntry(row.value)) : row;
+  }
+}

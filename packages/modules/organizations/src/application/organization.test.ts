@@ -227,6 +227,13 @@ describe('Settings, onboarding and sample data', () => {
     expect(again.ok && again.value.activated).toBe(false);
     const unknown = await complete.execute({ stepKey: 'nope' }, org.ownerCtx);
     expect(!unknown.ok && unknown.error.code).toBe('VALIDATION_FAILED');
+    const direct = await kit.deps.onboarding.completeStep(
+      org.organizationId,
+      'ghost_step',
+      {},
+      kit.clock.now(),
+    );
+    expect(!direct.ok && direct.error.code).toBe('ORG_ONBOARDING_STEP_UNKNOWN');
     const checklist = await kit.module.queries.getOnboardingChecklist.execute(org.ownerCtx);
     expect(checklist.ok && checklist.value.progress.completed).toBe(4);
     const viewer = kit.memberContext(org.organizationId, kit.newUser(), ['team.view']);

@@ -4,6 +4,7 @@ import { type SubscriptionId } from './billing-invoice';
 import { defaultPlans } from './default-plans';
 import { Subscription, type NewSubscriptionArgs } from './subscription';
 import { SUBSCRIPTION_CHANGE_META, subscriptionChangedPayload } from './subscription-change';
+import { isUntouchedStart } from './subscription-props';
 import { isDue } from './subscription-renewal';
 import {
   SUBSCRIPTION_STATUSES,
@@ -194,6 +195,55 @@ describe('Subscription.start', () => {
     expect(subscription.billingCycle).toBe('year');
     const types = subscription.pullChanges().map((c) => c.type);
     expect(types).toEqual(['started', 'cancel_scheduled', 'cancelled', 'started']);
+  });
+
+  it('never grants a trial on re-subscription', () => {
+    const { subscription } = start();
+    subscription.requestCancellation(NOW, USER);
+    const later = new Date('2026-05-01T09:00:00.000Z');
+    subscription.renew({ now: later, resolvePlan, actorId: null });
+    expect(subscription.status).toBe('cancelled');
+    const trial = subscription.resubscribe({
+      plan: plan('starter'),
+      trialPlan: plan('pro'),
+      billingCycle: 'month',
+      now: later,
+      actorId: USER,
+    });
+    expect(!trial.ok && trial.error.code).toBe('BILLING_TRIAL_NOT_AVAILABLE');
+    expect(subscription.status).toBe('cancelled');
+  });
+
+  it('adopts the requested trial only on an untouched first start of the same plan', () => {
+    const { subscription } = start();
+    expect(isUntouchedStart(subscription.snapshot())).toBe(true);
+    const args = {
+      plan: plan('growth'),
+      trialPlan: plan('pro'),
+      billingCycle: 'month' as const,
+      now: NOW,
+      actorId: USER,
+    };
+    const otherPlan = subscription.adoptTrial({ ...args, plan: plan('starter') });
+    expect(!otherPlan.ok && otherPlan.error.code).toBe('BILLING_SUBSCRIPTION_EXISTS');
+    const noTrial = subscription.adoptTrial({ ...args, trialPlan: null });
+    expect(!noTrial.ok && noTrial.error.code).toBe('BILLING_SUBSCRIPTION_EXISTS');
+    const adopted = subscription.adoptTrial(args);
+    expect(adopted.ok && adopted.value.invoice).toBeNull();
+    expect(subscription.snapshot()).toMatchObject({
+      status: 'trialing',
+      planCode: 'pro',
+      scheduledPlanCode: 'growth',
+    });
+    expect(subscription.pullChanges().map((c) => c.type)).toEqual(['started', 'trial_started']);
+    expect(isUntouchedStart(subscription.snapshot())).toBe(false);
+    expect(subscription.adoptTrial(args).ok).toBe(false);
+    const touched = start().subscription;
+    touched.requestCancellation(NOW, USER);
+    expect(isUntouchedStart(touched.snapshot())).toBe(false);
+    expect(touched.adoptTrial(args).ok).toBe(false);
+    const versioned = Subscription.rehydrate({ ...start().subscription.snapshot(), version: 2 });
+    expect(versioned.adoptTrial(args).ok).toBe(false);
   });
 });
 

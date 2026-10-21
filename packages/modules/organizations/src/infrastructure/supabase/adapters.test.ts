@@ -1,12 +1,20 @@
 import { type SupabaseClient } from '@supabase/supabase-js';
-import { FixedClock, asId, type OrganizationId, type UserId } from '@pravah/kernel';
+import { OrganizationVerified, SubscriptionChanged, VerificationDecided } from '@pravah/events';
+import { FixedClock, MemoryLogger, asId, type OrganizationId, type UserId } from '@pravah/kernel';
 import { describe, expect, it } from 'vitest';
+import {
+  applyVerificationDecisionHandler,
+  markVerifiedHandler,
+} from '../../application/handlers/mark-verified';
+import { syncPlanCodeHandler } from '../../application/handlers/sync-plan-code';
 import { Branch } from '../../domain/branch';
+import { Invite } from '../../domain/invite';
 import { Membership } from '../../domain/membership';
 import { Organization } from '../../domain/organization';
 import { defaultSections } from '../../domain/settings';
 import { SYSTEM_ROLE_SEEDS } from '../in-memory/seed-data';
 import { createSupabaseOrganizations } from '../factories';
+import { SupabaseOrganizationRepository } from './organization-repository';
 import { outboxAppendedBySql } from './publisher';
 import { BranchRowSchema, OrganizationRowSchema, toBranchProps, toOrganizationProps } from './rows';
 import { branchRow, organizationRow } from './rows.test';
@@ -79,6 +87,10 @@ describe('Supabase adapters (query building and mapping)', () => {
   it('organization repository reads, saves with version check and answers slug availability', async () => {
     const { client, calls } = fakeClient((call) => {
       if (call.kind === 'rpc' && call.target === 'org_slug_available') return { data: false };
+      if (call.target === 'org_set_verified')
+        return { data: { ...organizationRow, verified_at: '2026-05-01T00:00:00+00:00' } };
+      if (call.target === 'org_set_plan_code')
+        return { data: { ...organizationRow, plan_code: 'growth' } };
       if (call.ops.some((o) => o.op === 'update')) return { data: null };
       return { data: organizationRow };
     });
@@ -111,6 +123,81 @@ describe('Supabase adapters (query building and mapping)', () => {
     expect(Object.keys(saveCall?.ops[0]?.args[0] as object)).not.toContain('status');
     expect(deps.publisher).toBe(outboxAppendedBySql);
     await expect(outboxAppendedBySql.publish([])).resolves.toBeUndefined();
+    // Lifecycle columns go through the service-role functions, never through the PostgREST update.
+    const verified = await deps.organizations.markVerified(ORG, new Date('2026-05-01T00:00:00Z'));
+    expect(verified.ok && verified.value.isVerified).toBe(true);
+    expect(calls[4]).toMatchObject({
+      kind: 'rpc',
+      target: 'org_set_verified',
+      args: { p_org: ORG, p_at: '2026-05-01T00:00:00.000Z' },
+    });
+    const planned = await deps.organizations.setPlanCode(ORG, 'growth');
+    expect(planned.ok && planned.value.props.planCode).toBe('growth');
+    expect(calls[5]).toMatchObject({
+      kind: 'rpc',
+      target: 'org_set_plan_code',
+      args: { p_org: ORG, p_plan_code: 'growth' },
+    });
+  });
+
+  it('consumed-event handlers persist verified_at and plan_code through the service-role functions', async () => {
+    const { client, calls } = fakeClient((call) => {
+      if (call.target === 'org_set_verified')
+        return { data: { ...organizationRow, verified_at: '2026-05-01T00:00:00+00:00' } };
+      if (call.target === 'org_set_plan_code')
+        return { data: { ...organizationRow, plan_code: 'growth' } };
+      return { data: organizationRow };
+    });
+    const organizations = new SupabaseOrganizationRepository(client);
+    const context = { logger: new MemoryLogger(), attempt: 1 };
+    const at = '2026-05-01T00:00:00.000Z';
+    const meta = (id: string) => ({ id, occurredAt: new Date(at) });
+    const verified = await markVerifiedHandler({ organizations }).handle(
+      OrganizationVerified.create({ organizationId: ORG, verifiedAt: at }, meta(USER)),
+      context,
+    );
+    expect(verified.ok).toBe(true);
+    expect(calls.map((c) => c.target)).toEqual(['organizations', 'org_set_verified']);
+    expect(calls[1]?.args).toEqual({ p_org: ORG, p_at: at });
+    const decided = await applyVerificationDecisionHandler({ organizations }).handle(
+      VerificationDecided.create(
+        {
+          organizationId: ORG,
+          requestId: USER,
+          decision: 'approved',
+          reason: null,
+          decidedBy: USER,
+          decidedAt: at,
+        },
+        meta(ORG),
+      ),
+      context,
+    );
+    expect(decided.ok).toBe(true);
+    expect(calls[3]).toMatchObject({ target: 'org_set_verified', args: { p_org: ORG, p_at: at } });
+    const synced = await syncPlanCodeHandler({ organizations }).handle(
+      SubscriptionChanged.create(
+        {
+          organizationId: ORG,
+          subscriptionId: USER,
+          fromPlanCode: 'starter',
+          toPlanCode: 'growth',
+          status: 'active',
+          effectiveAt: at,
+          trialEndsAt: null,
+          reason: 'upgrade',
+        },
+        meta(USER),
+      ),
+      context,
+    );
+    expect(synced.ok).toBe(true);
+    expect(calls[5]).toMatchObject({
+      target: 'org_set_plan_code',
+      args: { p_org: ORG, p_plan_code: 'growth' },
+    });
+    // No handler ever issues a PostgREST update: that path cannot write the protected columns.
+    expect(calls.some((c) => c.ops.some((o) => o.op === 'update'))).toBe(false);
   });
 
   it('maps errors, empty results and malformed rows', async () => {
@@ -214,9 +301,14 @@ describe('Supabase adapters (query building and mapping)', () => {
       'profile',
       {},
       new Date('2026-04-01T09:00:00Z'),
-      ['profile'],
     );
     expect(completion.ok && completion.value.activated).toBe(true);
+    // The required-step list and the completion time are the SQL function's, not the caller's.
+    expect(calls[3]).toMatchObject({
+      target: 'org_complete_onboarding_step',
+      args: { p_org: ORG, p_step: 'profile', p_data: {} },
+    });
+    expect(Object.keys(calls[3]?.args as object)).toEqual(['p_org', 'p_step', 'p_data']);
     expect(completion.ok && completion.value.checklist.step('profile')?.completedAt).toBeInstanceOf(
       Date,
     );
@@ -274,7 +366,23 @@ describe('Supabase adapters (query building and mapping)', () => {
       created_at: '2026-04-01T09:00:00+00:00',
       updated_at: '2026-04-01T09:00:00+00:00',
     };
+    const inviteRow = {
+      id: '66666666-6666-4666-8666-666666666666',
+      organization_id: ORG,
+      email: 'a@example.com',
+      phone: null,
+      role_id: owner.id,
+      branch_ids: null,
+      token: 'f'.repeat(48),
+      status: 'pending',
+      expires_at: '2026-04-08T09:00:00+00:00',
+      invited_by: USER,
+      accepted_user_id: null,
+      accepted_at: null,
+      created_at: '2026-04-01T09:00:00+00:00',
+    };
     const { client, calls } = fakeClient((call) => {
+      if (call.target === 'org_invite_member') return { data: inviteRow };
       if (call.target === 'org_remove_member')
         return { data: null, error: { message: 'ORG_LAST_OWNER_REQUIRED: remove' } };
       if (call.target === 'org_change_member_role') return { data: memberRow };
@@ -346,5 +454,23 @@ describe('Supabase adapters (query building and mapping)', () => {
     expect(inviteCall?.ops.find((o) => o.op === 'eq' && o.args[0] === 'email')?.args[1]).toBe(
       'a@example.com',
     );
+    const invite = Invite.create({
+      id: inviteRow.id,
+      organizationId: ORG,
+      email: 'a@example.com',
+      roleId: owner.id,
+      roleKey: 'owner',
+      branchIds: null,
+      token: 'c'.repeat(48),
+      invitedBy: USER,
+      now: clock.now(),
+    });
+    if (!invite.ok) throw new Error('setup');
+    const created = await deps.invites.create(invite.value);
+    // The SQL function generates the token: the aggregate's one is never sent, the stored one comes back.
+    expect(created.ok && created.value.props.token).toBe(inviteRow.token);
+    const createCall = calls.at(-1);
+    expect(createCall).toMatchObject({ target: 'org_invite_member', args: { p_org: ORG } });
+    expect(Object.keys(createCall?.args as object)).not.toContain('p_token');
   });
 });

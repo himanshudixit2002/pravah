@@ -29,6 +29,10 @@ export class SupabaseInviteRepository implements InviteRepository {
     private readonly clock: Clock,
   ) {}
 
+  /**
+   * `org_invite_member` generates the accept token itself (a caller-chosen token could be guessable),
+   * so the aggregate's token is not sent; the returned row carries the stored one.
+   */
   async create(invite: Invite): AsyncResult<Invite> {
     const p = invite.props;
     const row = await one(
@@ -39,7 +43,6 @@ export class SupabaseInviteRepository implements InviteRepository {
         p_phone: p.phone,
         p_role_id: p.roleId,
         p_branch_ids: p.branchIds === null ? null : [...p.branchIds],
-        p_token: p.token,
         p_expires_at: p.expiresAt.toISOString(),
       }),
       InviteRowSchema,

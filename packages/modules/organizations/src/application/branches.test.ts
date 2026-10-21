@@ -86,6 +86,13 @@ describe('branch use cases', () => {
       includeInactive: true,
     });
     expect(all.ok && all.value.map((b) => b.code)).toEqual(['MAIN', 'AND']);
+    kit.entitlements.setLimit('locations', 1, 1);
+    const overLimit = await kit.module.useCases.reactivateBranch.execute(
+      { branchId: id, expectedVersion: 3 },
+      org.ownerCtx,
+    );
+    expect(!overLimit.ok && overLimit.error.code).toBe('LIMIT_EXCEEDED');
+    kit.entitlements.setLimit('locations', null);
     const reactivated = await kit.module.useCases.reactivateBranch.execute(
       { branchId: id, expectedVersion: 3 },
       org.ownerCtx,

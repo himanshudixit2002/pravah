@@ -44,8 +44,9 @@ Rounding is HALF_UP on integer minor units (`(2a + b) div 2b`), so TypeScript bi
 
 ### Registration and fallback
 
-- StartSubscription: the chosen plan starts `active` with a full-period invoice when paid; with a trial plan it starts `trialing` on the higher (or equal) tier and converts to the chosen plan at `trialEndsAt`. Trials need `trialDays > 0` and a price not below the chosen plan.
-- Calling StartSubscription again with the same plan and no trial returns the existing subscription (`created: false`), because the `OrganizationCreated` handler may race the sign-up flow. Any other request against a live subscription is `BILLING_SUBSCRIPTION_EXISTS`.
+- StartSubscription: the chosen plan starts `active` with a full-period invoice when paid; with a trial plan it starts `trialing` on the higher (or equal) tier and converts to the chosen plan at `trialEndsAt`. Trials need `trialDays > 0`, a price not below the chosen plan, and the same visibility as the chosen plan (a hidden or retired plan is no trial offer: `BILLING_PLAN_NOT_PUBLIC`).
+- Trials are a registration offer: a cancelled or expired organization re-subscribes on the same row (`reactivate`) but never with a trial (`BILLING_TRIAL_NOT_AVAILABLE`), otherwise cancel -> expire -> start would hand out a fresh trial every time.
+- The `OrganizationCreated` handler may race the sign-up flow in either order. Handler second: calling StartSubscription again with the same plan and no trial returns the existing subscription (`created: false`). Handler first: a trial requested for an untouched first start on the same plan (`isUntouchedStart`: version 1, active, no trial, no schedule, no cancellation, no dunning) turns that start into the trial (`Subscription.adoptTrial`), and the first-period invoice, if any, is voided because the trial replaces that period. Any other request against a live subscription is `BILLING_SUBSCRIPTION_EXISTS`.
 - Effective plan (`effectivePlanCode`, `billing_entitlements`): `trialing`/`active` use the plan; `past_due` keeps it until `graceUntil`; `cancelled`, `expired`, lapsed grace and "no subscription yet" fall back to the free plan (`starter`), never to nothing.
 
 ## Ports (`src/domain/ports.ts`)
@@ -53,7 +54,7 @@ Rounding is HALF_UP on integer minor units (`(2a + b) div 2b`), so TypeScript bi
 | Port | Methods | In-memory | Supabase |
 | --- | --- | --- | --- |
 | `PlanRepository` | `findByCode`, `listPublic`, `listAll`, `save(plan, expectedVersion)` | `InMemoryPlanRepository` | `SupabasePlanRepository` (select with embedded `plan_features`/`plan_limits`; `billing_admin_update_plan`) |
-| `SubscriptionRepository` | `findByOrganization`, `findById`, `listDue`, `start`, `changePlan`, `cancel`, `renew`, `markPastDue`, `recover`, `adminOverride` | `InMemorySubscriptionRepository` (applies the aggregate, commits through `InMemoryBillingStore`) | `SupabaseSubscriptionRepository` (one `billing_*` function per command) |
+| `SubscriptionRepository` | `findByOrganization`, `findById`, `listDue`, `start`, `changePlan`, `cancel`, `renew`, `markPastDue`, `recover`, `adminOverride` | `InMemorySubscriptionRepository` (applies the aggregate, commits through `InMemoryBillingStore`) | `SupabaseSubscriptionRepository` (`findByOrganization` through `billing_subscription`, the member-visible read; `findById` under RLS; one `billing_*` function per command) |
 | `BillingInvoiceRepository` | `findById`, `listByOrganization`, `recordPayment`, `attachPdf` | `InMemoryBillingInvoiceRepository` | `SupabaseBillingInvoiceRepository` (`billing_record_platform_payment`, `billing_attach_invoice_pdf`) |
 | `UsageCounterSource` | `counts(org, keys?)` | `InMemoryUsageCounterSource` (`set`, `increment`) | `SupabaseUsageCounterSource` (`billing_usage`) |
 | `EntitlementService` (kernel) + `EntitlementCache` | `can`, `limit`, `invalidate` | `InMemoryEntitlementService` (overrides per test, or backed by the store) | `SupabaseEntitlementService` (`billing_entitlements`, 60 s cache, usage counted live, fails closed) |
@@ -67,7 +68,7 @@ Each command is one unit of work: snapshot, history row, invoice and events are 
 | --- | --- | --- |
 | `ListPlansUseCase` | anyone | public plans (admins may include hidden ones) |
 | `GetSubscriptionQuery` | any member | subscription, plan, scheduled plan, effective plan |
-| `StartSubscriptionUseCase` | `billing.manage`, service, admin | registration (plan, optional trial, cycle); idempotent for the same plan |
+| `StartSubscriptionUseCase` | `billing.manage`, service, admin | registration (plan, optional trial, cycle); idempotent for the same plan; adopts the trial on an untouched first start |
 | `ChangePlanUseCase` | `billing.manage` | upgrade now with proration, downgrade scheduled or immediate; optimistic `expectedVersion` |
 | `PreviewPlanChangeQuery` | any member | the same rules without writing: kind, effective date, proration, amount due now |
 | `CancelSubscriptionUseCase` | `billing.manage` | cancel at the period end |
@@ -83,11 +84,13 @@ Each command is one unit of work: snapshot, history row, invoice and events are 
 
 Authorization helpers: `requireBillingManager` (service, platform admin or `billing.manage`), `requireOperator` (service or platform admin), `requireMember`, `resolveOrganization`. A context with `permissions = '*'` and no actor is the service role (jobs, event handlers).
 
+The "any member" queries (GetSubscription, PreviewPlanChange, GetUsageSummary, GetUpgradePrompt) must work with the request-scoped client of a cashier, whom RLS hides the `subscriptions` table from: `SubscriptionRepository.findByOrganization` therefore reads through `billing_subscription` (security definer, any active member), never through a table select that would answer `null` and silently fall back to the free plan.
+
 ### Event handlers
 
 | Handler | Event | Behaviour |
 | --- | --- | --- |
-| `billing-plans.ensure-subscription` | `OrganizationCreated` | starts the event's plan when no subscription exists; unknown plan falls back to the free plan; otherwise a no-op |
+| `billing-plans.ensure-subscription` | `OrganizationCreated` | starts the event's plan when no subscription exists; unknown plan falls back to the free plan; otherwise a no-op. Works in either order with the sign-up flow's own StartSubscription call (see "Registration and fallback") |
 | `billing-plans.record-platform-payment` | `PaymentCaptured` (flow `platform_billing`) | `RecordPlatformPayment` by `invoice` or `subscription` reference; other flows ignored |
 | `billing-plans.start-dunning` | `PaymentFailed` (flow `platform_billing`) | `MarkPastDue` with 7-day grace; subscriptions that cannot be dunned (trial, cancelled, missing) are skipped with a warning |
 | `billing-plans.invalidate-entitlements` | `SubscriptionChanged` | drops the organization's cached entitlements |
@@ -145,6 +148,8 @@ sequenceDiagram
 
 Dunning: `PaymentFailed` -> `billing_mark_past_due` (grace 7 days, entitlements continue) -> either `PaymentCaptured` -> `billing_record_platform_payment` (invoice paid, status active) or the renewal job -> `expired` -> free fallback.
 
+Dunning starts only from a `PaymentFailed` event. The renewal job does not look at earlier invoices: an `active` subscription whose invoice is still `due` past `dueAt` renews and gets another invoice (see open items, `TODO(later-overdue-sweep)`).
+
 ## Tables and RLS
 
 | Table | Purpose | RLS |
@@ -156,7 +161,7 @@ Dunning: `PaymentFailed` -> `billing_mark_past_due` (grace 7 days, entitlements 
 | `subscription_events` | append-only history with proration and reason | select as subscriptions; writes by functions |
 | `billing_invoices` | platform invoices, `PRV/<fy>/<n>`, `total = amount + tax` | select as subscriptions; writes by functions |
 
-Writes are deliberately function-only (the brief's "read/write for billing managers" is satisfied by the functions, which check `billing.manage` themselves): the columns carry money and entitlements, so a client with table write access could upgrade itself for free. pgTAP proves a member of A cannot read or write B's rows, that direct inserts/updates are refused even for the member's own organization, that anon reads plans but no subscriptions, and that a cashier (no `billing.manage`) sees no billing rows but can read entitlements and usage.
+Writes are deliberately function-only (the brief's "read/write for billing managers" is satisfied by the functions, which check `billing.manage` themselves): the columns carry money and entitlements, so a client with table write access could upgrade itself for free. Members without `billing.manage` read their organization's subscription through `billing_subscription` (security definer, `app.is_member`), the same way they read `billing_entitlements` and `billing_usage`. pgTAP proves a member of A cannot read or write B's rows (tables and member functions alike), that direct inserts/updates are refused or no-ops even for the member's own organization (subscriptions, invoices, plans, plan_features, plan_limits), that anon reads plans but neither subscriptions nor invoices, that a cashier (no `billing.manage`) sees no billing rows but reads the subscription, entitlements and usage through the functions, and that the dynamic-SQL branch of `app.billing_count_table` counts a `products` table (stubbed until the catalog module lands).
 
 Indexes: `plans(sort_order, code) where is_public`, `subscriptions(plan_code)`, three partial deadline indexes for the renewal job (`current_period_end` where active, `trial_ends_at` where trialing, `grace_until` where past_due), `subscription_events(subscription_id, at desc)` and `(organization_id, at desc)`, `billing_invoices(organization_id, created_at desc)`, `(subscription_id, due_at) where status = 'due'`, `(payment_id)`.
 
@@ -165,19 +170,20 @@ Indexes: `plans(sort_order, code) where is_public`, `subscriptions(plan_code)`, 
 | Function | Caller | Notes |
 | --- | --- | --- |
 | `billing_proration(current, new, start, end, now)` | anyone | pure, immutable; the SQL twin of `prorate()` |
-| `billing_start_subscription(org, plan, cycle, trial_plan, correlation)` | `billing.manage` | registration / re-subscription; first invoice |
+| `billing_start_subscription(org, plan, cycle, trial_plan, correlation)` | `billing.manage` | registration / re-subscription (no trial) / trial adoption on an untouched first start (voids its invoice); first invoice |
 | `billing_change_plan(org, plan, immediate, expected_version, correlation)` | `billing.manage` | plan-change rules, proration, invoice, history, event |
 | `billing_cancel_subscription(org, expected_version, correlation)` | `billing.manage` | cancel at period end (no-op when already requested) |
-| `billing_due_subscriptions(now, limit)` / `billing_renew_subscription(id, correlation, now)` | service role | the renewal job |
-| `billing_mark_past_due(org, grace_days, correlation)` / `billing_recover_subscription(org, correlation)` | service role | dunning |
-| `billing_record_platform_payment(org, invoice, subscription, payment, amount, currency, paid_at, correlation)` | service role | settle + recover atomically; idempotent per payment; `BILLING_PAYMENT_AMOUNT_MISMATCH` on short payments |
-| `billing_attach_invoice_pdf(invoice, file)` | service role | TODO(later-platform-invoice-pdf) |
+| `billing_due_subscriptions(now, limit)` / `billing_renew_subscription(id, correlation, now)` | service role, platform admin | the renewal job |
+| `billing_mark_past_due(org, grace_days, correlation)` / `billing_recover_subscription(org, correlation)` | service role, platform admin | dunning |
+| `billing_record_platform_payment(org, invoice, subscription, payment, amount, currency, paid_at, correlation)` | service role, platform admin | settle + recover atomically; idempotent per payment; `BILLING_PAYMENT_AMOUNT_MISMATCH` on short payments |
+| `billing_attach_invoice_pdf(invoice, file)` | service role, platform admin | TODO(later-platform-invoice-pdf) |
 | `billing_admin_override_subscription(org, plan, reason, cycle, correlation)` / `billing_admin_update_plan(jsonb)` | platform admin | overrides and plan editing |
 | `billing_usage(org, keys)` | any member | live counts; tables of later waves are guarded with `to_regclass` and a column check (missing = 0 with a warning) |
-| `billing_entitlements(org)` | any member | effective plan, features, limits, trial/grace instants |
+| `billing_subscription(org)` | any member | the organization's subscription row (null when none); the read behind every member query |
+| `billing_entitlements(org)` | any member | effective plan, features, limits, trial/grace instants; a limit key the plan never set is unlimited (the entitlement service fills it with `null`) |
 | `billing_report_limit_reached(org, key, limit, used, correlation)` | any member | appends `PlanLimitReached` |
 
-All functions are `security definer` with `search_path = public`, raise `'CODE: message'` (the adapters map the leading code to `BillingErrors`/`CommonErrors`), and append events with `app.append_event` in the same transaction.
+All functions are `security definer` with `search_path = public`, raise `'CODE: message'` (the adapters map the leading code to `BillingErrors`/`CommonErrors`), and append events with `app.append_event` in the same transaction. The operator functions are granted to `authenticated` as well as `service_role` because `requireOperator` admits platform admins on the request-scoped client; each of them refuses everyone else with `FORBIDDEN` (`app.billing_is_admin_or_service`).
 
 `billing_usage` expects, when those modules land: `products(organization_id, deleted_at)`, `invoices(organization_id, status, issued_at)`, `campaigns(organization_id, status = 'active')`; `staff` and `locations` count `organization_members` (active) and `branches` (active, not deleted) from the foundation. The month boundary for `invoices_per_month` uses the organization's timezone.
 
@@ -199,5 +205,6 @@ Consumed: `OrganizationCreated`, `PaymentCaptured` (`platform_billing`), `Paymen
 ## Open items
 
 - `TODO(later-platform-invoice-pdf)`: the files module's PDF job renders platform invoices and calls `BillingInvoiceRepository.attachPdf`.
+- `TODO(later-overdue-sweep)`: dunning only starts from `PaymentFailed`; neither `renewal()` nor `billing_renew_subscription` looks at unpaid invoices, so an organization that never attempts payment keeps renewing with invoices left `due`. The payments module's dunning job should call `MarkPastDue` for subscriptions with an invoice past `dueAt` before the renewal job runs (the brief asks for dunning after a failed payment only, so this is a documented gap, not a brief failure).
 - The shared ESLint config's domain-import rule uses gitignore-style negations that cannot re-include `@pravah/kernel`; this module restates the same rule as a regex in its own `eslint.config.js`. The shared fix is to use `regex` patterns in `packages/config/eslint/index.js`.
 - Contract suites import Vitest, so they are not re-exported from the public `src/index.ts` (which apps load at runtime); other packages run them by importing `src/infrastructure/__contracts__` directly.

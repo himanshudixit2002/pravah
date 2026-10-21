@@ -47,6 +47,10 @@ export function isDue(props: SubscriptionProps, now: Date): boolean {
  * - an active period that ended cancels, moves to the scheduled downgrade, or renews the same plan;
  * - a past-due subscription whose grace ran out expires.
  * New periods start where the old one ended so periods stay contiguous; paid plans get an invoice.
+ * Renewal does not look at earlier invoices: dunning starts only from a `PaymentFailed` event, so an
+ * organization that never attempts payment keeps renewing with invoices left `due`.
+ * TODO(later-overdue-sweep): the payments module's dunning job marks subscriptions with an invoice past
+ * `dueAt` as past_due (MarkPastDue) before the renewal job runs.
  */
 export function renewal(
   props: SubscriptionProps,

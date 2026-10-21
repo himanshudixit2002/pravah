@@ -9,6 +9,7 @@ import {
 import { fiscalYearLabel } from '../../domain/billing-cycle';
 import {
   PLATFORM_INVOICE_PREFIX,
+  voidInvoice,
   type BillingInvoice,
   type BillingInvoiceDraft,
   type BillingInvoiceId,
@@ -96,6 +97,15 @@ export class InMemoryBillingStore {
     };
     this.invoices.set(invoice.id, invoice);
     return invoice;
+  }
+
+  /** Voids every due invoice of a subscription (what `billing_start_subscription` does when a start becomes a trial). */
+  voidDueInvoices(subscriptionId: SubscriptionId): void {
+    for (const invoice of this.invoices.values()) {
+      if (invoice.subscriptionId !== subscriptionId || invoice.status !== 'due') continue;
+      const voided = voidInvoice(invoice);
+      if (voided.ok) this.invoices.set(invoice.id, voided.value);
+    }
   }
 
   /** Persists an aggregate with its pending changes, invoice and events; bumps the version when it changed. */

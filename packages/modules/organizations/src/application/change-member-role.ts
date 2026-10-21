@@ -2,7 +2,7 @@ import { err, ok, requirePermission, type ActorContext, type AsyncResult } from 
 import { OrganizationErrors } from '../domain/errors';
 import { type MemberDto } from '../contracts/dtos';
 import { ChangeMemberRoleInputSchema, type ChangeMemberRoleInput } from '../contracts/inputs';
-import { PERMISSIONS, canAssignRole } from './access';
+import { PERMISSIONS, canAssignRole, checkVersion } from './access';
 import { type OrganizationsDeps } from './deps';
 import { toMemberDto } from './dto';
 import { guardOwner, loadMember } from './member-access';
@@ -21,6 +21,14 @@ export class ChangeMemberRoleUseCase {
     if (!parsed.ok) return parsed;
     const member = await loadMember(this.deps, ctx, parsed.value.memberId);
     if (!member.ok) return member;
+    if (parsed.value.expectedVersion !== undefined) {
+      const version = checkVersion(
+        member.value.membership.props.version,
+        parsed.value.expectedVersion,
+        'member',
+      );
+      if (!version.ok) return version;
+    }
     const newRole = await this.deps.roles.findById(parsed.value.roleId);
     if (!newRole.ok) return newRole;
     if (newRole.value === null)

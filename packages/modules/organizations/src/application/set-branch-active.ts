@@ -1,4 +1,5 @@
 import {
+  ensureRemaining,
   err,
   ok,
   requireOrganization,
@@ -15,7 +16,7 @@ import { type OrganizationsDeps } from './deps';
 import { toBranchDto } from './dto';
 import { parseInput } from './validate';
 
-type BranchStateDeps = Pick<OrganizationsDeps, 'branches'>;
+type BranchStateDeps = Pick<OrganizationsDeps, 'branches' | 'entitlements'>;
 
 async function setActive(
   deps: BranchStateDeps,
@@ -35,6 +36,11 @@ async function setActive(
     return err(OrganizationErrors.BranchNotFound({ branchId: parsed.value.branchId }));
   const version = checkVersion(found.value.props.version, parsed.value.expectedVersion, 'branch');
   if (!version.ok) return version;
+  if (active && !found.value.props.isActive) {
+    // Reactivating adds an active location, so it counts against the plan like creating one.
+    const remaining = await ensureRemaining(deps.entitlements, orgId.value, 'locations');
+    if (!remaining.ok) return remaining;
+  }
   const changed = active ? found.value.reactivate() : found.value.deactivate();
   if (!changed.ok) return changed;
   const saved = await deps.branches.save(found.value);
@@ -51,6 +57,7 @@ export class DeactivateBranchUseCase {
   }
 }
 
+/** Brings a branch back; gated by the plan's `locations` limit like `CreateBranch`. */
 export class ReactivateBranchUseCase {
   constructor(private readonly deps: BranchStateDeps) {}
 

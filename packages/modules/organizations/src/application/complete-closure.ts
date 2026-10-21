@@ -8,7 +8,11 @@ import { parseInput } from './validate';
 
 /**
  * Worker / platform-admin side: the data export finished, attach the file and close the
- * organization (`status -> closed`) atomically.
+ * organization (`status -> closed`) atomically. `org_complete_closure` accepts the service role
+ * (the worker) and platform admins on their own session.
+ *
+ * TODO(later-data-export): the export job that produces `exportFileId` and calls this use case;
+ * until it exists platform admins complete closure by hand.
  */
 export class CompleteClosureUseCase {
   constructor(private readonly deps: Pick<OrganizationsDeps, 'closures'>) {}

@@ -247,7 +247,11 @@ export class Organization {
     return ok();
   }
 
-  /** Tax identifiers live in settings; this keeps the organization row in sync (write-through). */
+  /**
+   * Tax identifiers live in settings; this keeps the organization row in sync (write-through).
+   * TODO(later-gstin-verification): format checks only; verification against the GST portal is a
+   * designed-later adapter (SPEC: "verified later through an adapter").
+   */
   applyTaxDetails(input: {
     gstin: string | null;
     pan: string | null;

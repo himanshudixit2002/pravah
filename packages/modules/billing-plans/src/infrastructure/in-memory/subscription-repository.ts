@@ -26,6 +26,7 @@ import {
 import { Subscription } from '../../domain/subscription';
 import { isDue } from '../../domain/subscription-renewal';
 import { type SubscriptionProps } from '../../domain/subscription-props';
+import { isTerminalStatus } from '../../domain/subscription-status';
 import { type InMemoryBillingStore } from './store';
 
 function dueAt(props: SubscriptionProps): number {
@@ -77,8 +78,11 @@ export class InMemorySubscriptionRepository implements SubscriptionRepository {
     };
     if (existing !== null) {
       const subscription = Subscription.rehydrate(existing);
-      const outcome = subscription.resubscribe(args);
+      const terminal = isTerminalStatus(existing.status);
+      const outcome = terminal ? subscription.resubscribe(args) : subscription.adoptTrial(args);
       if (!outcome.ok) return outcome;
+      // A live start turned into a trial: the trial replaces the first period, so its invoice is void.
+      if (!terminal) this.store.voidDueInvoices(existing.id);
       return this.store.commit(subscription, outcome.value.invoice, command, false);
     }
     const started = Subscription.start({

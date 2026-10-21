@@ -68,6 +68,7 @@ export const validateFiscal: SectionValidator<'fiscal'> = (value) => {
   return month.ok ? ok<FiscalSettings>({ startMonth: month.value }) : month;
 };
 
+// TODO(later-gstin-verification): syntactic checks here; the live GSTIN lookup is a later adapter.
 export const validateTax: SectionValidator<'tax'> = (value) => {
   const gstin = optionalPattern('tax.gstin', value.gstin, GSTIN_PATTERN, 'invalid GSTIN');
   if (!gstin.ok) return gstin;

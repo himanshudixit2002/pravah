@@ -163,6 +163,58 @@ describe('StartSubscription', () => {
     expect(s.module.store.invoices.size).toBe(1);
   });
 
+  it('turns an untouched first start into the trial when the handler won the race', async () => {
+    // OrganizationCreated handler first (chosen plan, no trial), then the sign-up flow with its trial.
+    const handlerFirst = await s.module.startSubscription.execute(
+      { planCode: 'growth', organizationId: ORG },
+      s.service,
+    );
+    if (!handlerFirst.ok) throw new Error(handlerFirst.error.toString());
+    const first = handlerFirst.value;
+    const trial = await s.module.startSubscription.execute(
+      { planCode: 'growth', trialPlanCode: 'pro' },
+      s.owner,
+    );
+    expect(trial.ok && trial.value.created).toBe(true);
+    expect(trial.ok && trial.value.invoice).toBeNull();
+    expect(trial.ok && trial.value.view.subscription).toMatchObject({
+      id: first.view.subscription.id,
+      status: 'trialing',
+      planCode: 'pro',
+      scheduledPlanCode: 'growth',
+      version: 2,
+    });
+    // the trial replaces the first period, so the first-period invoice is void
+    expect(s.module.store.invoices.get(asId(first.invoice!.id))?.status).toBe('void');
+    expect(s.harness.bus.ofName('SubscriptionChanged').at(-1)?.payload).toMatchObject({
+      fromPlanCode: 'growth',
+      toPlanCode: 'pro',
+      status: 'trialing',
+    });
+    // once touched, the subscription is no longer a first start
+    const again = await s.module.startSubscription.execute(
+      { planCode: 'growth', trialPlanCode: 'pro' },
+      s.owner,
+    );
+    expect(!again.ok && again.error.code).toBe('BILLING_SUBSCRIPTION_EXISTS');
+    const t = setup();
+    await t.module.startSubscription.execute(
+      { planCode: 'growth', organizationId: ORG },
+      t.service,
+    );
+    await t.module.changePlan.execute({ planCode: 'starter' }, t.owner);
+    const touched = await t.module.startSubscription.execute(
+      { planCode: 'growth', trialPlanCode: 'pro' },
+      t.owner,
+    );
+    expect(!touched.ok && touched.error.code).toBe('BILLING_SUBSCRIPTION_EXISTS');
+    const differentPlan = await t.module.startSubscription.execute(
+      { planCode: 'starter', trialPlanCode: 'pro' },
+      t.owner,
+    );
+    expect(!differentPlan.ok && differentPlan.error.code).toBe('BILLING_SUBSCRIPTION_EXISTS');
+  });
+
   it('checks permissions, organization and plan visibility', async () => {
     const cashier = await s.module.startSubscription.execute({ planCode: 'growth' }, s.cashier);
     expect(!cashier.ok && cashier.error.code).toBe('FORBIDDEN');
@@ -189,6 +241,11 @@ describe('StartSubscription', () => {
     );
     const hidden = await s.module.startSubscription.execute({ planCode: 'hidden' }, s.owner);
     expect(!hidden.ok && hidden.error.code).toBe('BILLING_PLAN_NOT_PUBLIC');
+    const hiddenTrial = await s.module.startSubscription.execute(
+      { planCode: 'starter', trialPlanCode: 'hidden' },
+      s.owner,
+    );
+    expect(!hiddenTrial.ok && hiddenTrial.error.code).toBe('BILLING_PLAN_NOT_PUBLIC');
     const byService = await s.module.startSubscription.execute(
       { planCode: 'hidden', organizationId: ORG_B },
       s.service,
@@ -268,6 +325,17 @@ describe('ChangePlan, PreviewPlanChange and CancelSubscription', () => {
     const view = await s.module.getSubscription.execute({}, s.owner);
     expect(view.ok && view.value.subscription.status).toBe('cancelled');
     expect(view.ok && view.value.effectivePlanCode).toBe('starter');
+    // trials are a registration offer: re-subscribing never takes one
+    const trialAgain = await s.module.startSubscription.execute(
+      { planCode: 'starter', trialPlanCode: 'pro' },
+      s.owner,
+    );
+    expect(!trialAgain.ok && trialAgain.error.code).toBe('BILLING_TRIAL_NOT_AVAILABLE');
+    const back = await s.module.startSubscription.execute({ planCode: 'starter' }, s.owner);
+    expect(back.ok && back.value.view.subscription).toMatchObject({
+      status: 'active',
+      planCode: 'starter',
+    });
   });
 });
 

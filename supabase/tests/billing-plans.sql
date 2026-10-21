@@ -2,7 +2,7 @@
 -- formula against the TypeScript fixed example, the status machine, dunning and payments.
 -- Fixtures are built as superuser and ids captured with \gset so they survive role switches.
 begin;
-select plan(189);
+select plan(215);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -16,6 +16,7 @@ select has_table('public', 'billing_invoices', 'billing_invoices table exists');
 select has_function('public', 'billing_change_plan', 'billing_change_plan exists');
 select has_function('public', 'billing_usage', 'billing_usage exists');
 select has_function('public', 'billing_entitlements', 'billing_entitlements exists');
+select has_function('public', 'billing_subscription', 'billing_subscription exists');
 select has_function('public', 'billing_proration', 'billing_proration exists');
 
 -- -----------------------------------------------------------------------------
@@ -80,13 +81,20 @@ select tests.create_user('bill-admin@example.com') as admin \gset
 insert into public.platform_admins (user_id) values (:'admin'::uuid);
 select is((select count(*) from public.subscriptions), 0::bigint, 'no subscription until registration starts one');
 
--- Anon reads plans, nothing else; anon cannot call the manager commands
+-- Anon reads plans, nothing else; anon cannot call the manager commands or the member reads
 select tests.authenticate_as_anon();
 select is((select count(*) from public.plans), 3::bigint, 'anon can read plans');
 select is((select count(*) from public.plan_features where plan_code = 'pro'), 23::bigint, 'anon can read plan features');
 select is((select count(*) from public.plan_limits), 15::bigint, 'anon can read plan limits');
+select throws_ok($$select count(*) from public.subscriptions$$, '42501', null, 'anon cannot read subscriptions');
+select throws_ok($$select count(*) from public.billing_invoices$$, '42501', null, 'anon cannot read billing invoices');
 select throws_ok($$select public.billing_start_subscription('00000000-0000-4000-8000-000000000000'::uuid, 'growth')$$, '42501', null, 'anon cannot call billing_start_subscription');
+select throws_ok($$select public.billing_subscription('00000000-0000-4000-8000-000000000000'::uuid)$$, '42501', null, 'anon cannot call billing_subscription');
 select tests.clear_auth();
+
+-- A hidden plan with trial days (retired offer) is no trial for members
+insert into public.plans (code, name, price_month_minor, price_year_minor, trial_days, is_public, sort_order)
+values ('vip', 'VIP', 0, 0, 30, false, 99);
 
 -- -----------------------------------------------------------------------------
 -- Owner A starts Growth monthly; owner B starts Starter with a Pro trial
@@ -115,6 +123,7 @@ select is((select correlation_id from public.outbox_events where name = 'Subscri
 select tests.authenticate_as(:'owner_b'::uuid);
 select throws_like(format($f$select public.billing_start_subscription(%L::uuid, 'starter', 'month', 'growth')$f$, :'org_b'), 'BILLING_TRIAL_NOT_AVAILABLE%', 'B: growth has no trial');
 select throws_like(format($f$select public.billing_start_subscription(%L::uuid, 'pro', 'month', 'starter')$f$, :'org_b'), 'BILLING_TRIAL_NOT_AVAILABLE%', 'B: starter has no trial either');
+select throws_like(format($f$select public.billing_start_subscription(%L::uuid, 'starter', 'month', 'vip')$f$, :'org_b'), 'BILLING_PLAN_NOT_PUBLIC%', 'B: a hidden plan is no trial offer');
 select public.billing_start_subscription(:'org_b'::uuid, 'starter', 'month', 'pro', 'corr-start-b') as start_b \gset
 select is(:'start_b'::jsonb -> 'subscription' ->> 'status', 'trialing', 'B: trial starts trialing');
 select is(:'start_b'::jsonb -> 'subscription' ->> 'plan_code', 'pro', 'B: trial runs on pro');
@@ -144,7 +153,11 @@ update public.subscriptions set plan_code = 'pro' where organization_id = :'org_
 update public.subscriptions set plan_code = 'pro' where organization_id = :'org_a'::uuid;
 update public.billing_invoices set status = 'paid' where id = :'inv_a1'::uuid;
 select throws_ok($$insert into public.plans (code, name, price_month_minor, price_year_minor) values ('hack', 'Hack', 0, 0)$$, '42501', null, 'members cannot create plans');
+select throws_ok($$insert into public.plan_features (plan_code, feature_key) values ('starter', 'api_access')$$, '42501', null, 'members cannot add plan features');
+select throws_ok($$insert into public.plan_limits (plan_code, limit_key, max_value) values ('starter', 'staff', 999)$$, '42501', null, 'members cannot add plan limits');
+update public.plan_limits set max_value = 999 where plan_code = 'starter' and limit_key = 'staff';
 select throws_like(format($f$select public.billing_change_plan(%L::uuid, 'pro')$f$, :'org_b'), 'FORBIDDEN%', 'A cannot change B plan');
+select throws_like(format($f$select public.billing_subscription(%L::uuid)$f$, :'org_b'), 'FORBIDDEN%', 'A cannot read B subscription through the member function');
 select throws_like(format($f$select public.billing_entitlements(%L::uuid)$f$, :'org_b'), 'FORBIDDEN%', 'A cannot read B entitlements');
 select throws_like(format($f$select public.billing_usage(%L::uuid)$f$, :'org_b'), 'FORBIDDEN%', 'A cannot read B usage');
 select tests.clear_auth();
@@ -152,12 +165,17 @@ select is((select plan_code from public.subscriptions where organization_id = :'
 select is((select plan_code from public.subscriptions where organization_id = :'org_a'::uuid), 'growth', 'direct update of own subscription was a no-op');
 select is((select status from public.billing_invoices where id = :'inv_a1'::uuid), 'due', 'direct update of own invoice was a no-op');
 select is((select count(*) from public.plans where code = 'hack'), 0::bigint, 'no rogue plan');
+select is((select max_value from public.plan_limits where plan_code = 'starter' and limit_key = 'staff'), 2, 'member update of plan_limits was a no-op');
 
--- A cashier (no billing.manage) sees no billing rows but can read entitlements and usage
+-- A cashier (no billing.manage) sees no billing rows but reads the subscription, entitlements and usage
+-- through the member functions (dashboard meters, upgrade prompts and the billing page are for every member)
 select tests.authenticate_as(:'cashier'::uuid);
 select is((select count(*) from public.subscriptions), 0::bigint, 'cashier cannot see subscriptions');
 select is((select count(*) from public.billing_invoices), 0::bigint, 'cashier cannot see invoices');
 select throws_like(format($f$select public.billing_change_plan(%L::uuid, 'pro')$f$, :'org_a'), 'FORBIDDEN%', 'cashier cannot change the plan');
+select public.billing_subscription(:'org_a'::uuid) as sub_cashier \gset
+select is(:'sub_cashier'::jsonb ->> 'id', :'sub_a', 'cashier: billing_subscription returns the organization row');
+select is(:'sub_cashier'::jsonb ->> 'plan_code', 'growth', 'cashier: the row carries the real plan, not the free fallback');
 select public.billing_entitlements(:'org_a'::uuid) as ent_cashier \gset
 select is(:'ent_cashier'::jsonb ->> 'effectivePlanCode', 'growth', 'cashier: entitlements resolve to growth');
 select ok((:'ent_cashier'::jsonb -> 'features') ? 'pos', 'cashier: growth includes pos');
@@ -172,6 +190,24 @@ select is(public.billing_usage(:'org_a'::uuid, array['staff']), '{"staff": 2}'::
 select lives_ok(format($f$select public.billing_report_limit_reached(%L::uuid, 'products', 50, 50, 'corr-limit')$f$, :'org_a'), 'cashier can report a reached limit');
 select tests.clear_auth();
 select is((select payload ->> 'limitKey' from public.outbox_events where name = 'PlanLimitReached'), 'products', 'PlanLimitReached appended');
+
+-- The dynamic-SQL branch of app.billing_count_table, against a products table (a stub until the catalog
+-- module lands; with the real table the expected count is computed from it the same way)
+select set_config('tests.billing_org_a', :'org_a', true);
+do $do$
+begin
+  if to_regclass('public.products') is null then
+    create table public.products (id uuid primary key default gen_random_uuid(), organization_id uuid not null, deleted_at timestamptz);
+    insert into public.products (organization_id, deleted_at) values
+      (current_setting('tests.billing_org_a')::uuid, null),
+      (current_setting('tests.billing_org_a')::uuid, null),
+      (current_setting('tests.billing_org_a')::uuid, now());
+  end if;
+end $do$;
+select is((public.billing_usage(:'org_a'::uuid, array['products']) ->> 'products')::int,
+  (select count(*)::int from public.products where organization_id = :'org_a'::uuid and deleted_at is null),
+  'usage: products are counted through the dynamic-SQL branch (deleted rows excluded)');
+select is((public.billing_usage(:'org_a'::uuid, array['active_campaigns']) ->> 'active_campaigns')::int, 0, 'usage: no campaigns counts 0');
 
 -- -----------------------------------------------------------------------------
 -- billing_change_plan: proration mid-period, conflicts, downgrades, cancellation
@@ -197,8 +233,9 @@ select is((public.billing_change_plan(:'org_a'::uuid, 'pro')) ->> 'kind', 'sched
 select public.billing_cancel_subscription(:'org_a'::uuid) as cancel_a \gset
 select is((:'cancel_a'::jsonb -> 'subscription' ->> 'cancel_at_period_end')::boolean, true, 'cancellation scheduled');
 select is((public.billing_cancel_subscription(:'org_a'::uuid) ->> 'changed')::boolean, false, 'cancelling twice is a no-op');
-select throws_ok(format($f$select public.billing_renew_subscription(%L::uuid)$f$, :'sub_a'), '42501', null, 'members cannot run the renewal job');
-select throws_ok(format($f$select public.billing_mark_past_due(%L::uuid)$f$, :'org_a'), '42501', null, 'members cannot start dunning');
+select throws_like(format($f$select public.billing_renew_subscription(%L::uuid)$f$, :'sub_a'), 'FORBIDDEN%', 'members cannot run the renewal job');
+select throws_like(format($f$select public.billing_mark_past_due(%L::uuid)$f$, :'org_a'), 'FORBIDDEN%', 'members cannot start dunning');
+select throws_like($$select count(*) from public.billing_due_subscriptions()$$, 'FORBIDDEN%', 'members cannot list due subscriptions');
 select throws_like(format($f$select public.billing_admin_override_subscription(%L::uuid, 'pro', 'because')$f$, :'org_a'), 'FORBIDDEN%', 'owners cannot override plans');
 select tests.clear_auth();
 select is((select count(*) from public.outbox_events where name = 'SubscriptionChanged' and organization_id = :'org_a'::uuid), 2::bigint, 'scheduling and cancelling do not publish; the upgrade did');
@@ -231,6 +268,7 @@ select is((public.billing_renew_subscription(:'sub_a'::uuid)) ->> 'kind', 'none'
 select throws_like(format($f$select public.billing_change_plan(%L::uuid, 'pro')$f$, :'org_a'), 'INVALID_STATE_TRANSITION%', 'cancelled must resubscribe');
 
 select tests.authenticate_as(:'owner_a'::uuid);
+select throws_like(format($f$select public.billing_start_subscription(%L::uuid, 'starter', 'month', 'pro')$f$, :'org_a'), 'BILLING_TRIAL_NOT_AVAILABLE%', 'trials are a registration offer: no second trial on re-subscription');
 select public.billing_start_subscription(:'org_a'::uuid, 'growth', 'year', null, 'corr-restart') as restart_a \gset
 select is(:'restart_a'::jsonb -> 'subscription' ->> 'status', 'active', 'resubscribed on the same row');
 select is(:'restart_a'::jsonb -> 'subscription' ->> 'id', :'sub_a', 'same subscription id');
@@ -285,6 +323,9 @@ select is(:'down_b'::jsonb -> 'invoice', 'null'::jsonb, 'free plan: no invoice')
 -- -----------------------------------------------------------------------------
 select tests.authenticate_as(:'admin'::uuid);
 select is((select count(*) from public.subscriptions), 2::bigint, 'platform admin sees every subscription');
+-- operator functions are callable from the request-scoped client by platform admins (requireOperator)
+select is((select count(*) from public.billing_due_subscriptions()), 0::bigint, 'platform admin can run the renewal query');
+select is((public.billing_recover_subscription(:'org_b'::uuid) ->> 'changed')::boolean, false, 'platform admin can call the dunning functions');
 select public.billing_admin_override_subscription(:'org_a'::uuid, 'pro', 'Partner programme', 'year', 'corr-admin') as ovr_a \gset
 select is(:'ovr_a'::jsonb -> 'subscription' ->> 'status', 'active', 'override reactivates');
 select is(:'ovr_a'::jsonb -> 'subscription' ->> 'plan_code', 'pro', 'override puts A on pro');
@@ -307,6 +348,27 @@ select tests.clear_auth();
 select tests.authenticate_as(:'owner_a'::uuid);
 select throws_like($$select public.billing_admin_update_plan('{"code":"x1","name":"x","priceMonthMinor":1,"priceYearMinor":1}'::jsonb)$$, 'FORBIDDEN%', 'owners cannot edit plans');
 select tests.clear_auth();
+
+-- -----------------------------------------------------------------------------
+-- Registration race: the OrganizationCreated handler (service) starts the chosen plan before the sign-up
+-- flow asks for its trial; the untouched start becomes the trial and its first-period invoice is voided
+-- -----------------------------------------------------------------------------
+select tests.create_user('bill-owner-c@example.com') as owner_c \gset
+select tests.create_org(:'owner_c'::uuid, 'bill-c') as org_c \gset
+select is(public.billing_subscription(:'org_c'::uuid), null::jsonb, 'C: billing_subscription is null before registration');
+select public.billing_start_subscription(:'org_c'::uuid, 'growth', 'month', null, 'corr-handler') as start_c \gset
+select (:'start_c'::jsonb -> 'subscription' ->> 'id') as sub_c, (:'start_c'::jsonb -> 'invoice' ->> 'id') as inv_c \gset
+select tests.authenticate_as(:'owner_c'::uuid);
+select public.billing_start_subscription(:'org_c'::uuid, 'growth', 'month', 'pro', 'corr-signup') as trial_c \gset
+select is(:'trial_c'::jsonb -> 'subscription' ->> 'id', :'sub_c', 'C: the same subscription row');
+select is(:'trial_c'::jsonb -> 'subscription' ->> 'status', 'trialing', 'C: the untouched start became the trial');
+select is(:'trial_c'::jsonb -> 'subscription' ->> 'plan_code', 'pro', 'C: trial runs on pro');
+select is(:'trial_c'::jsonb -> 'subscription' ->> 'scheduled_plan_code', 'growth', 'C: converts to the chosen plan');
+select is(:'trial_c'::jsonb -> 'invoice', 'null'::jsonb, 'C: no invoice during the trial');
+select throws_like(format($f$select public.billing_start_subscription(%L::uuid, 'growth', 'month', 'pro')$f$, :'org_c'), 'BILLING_SUBSCRIPTION_EXISTS%', 'C: a touched subscription takes no trial');
+select tests.clear_auth();
+select is((select status from public.billing_invoices where id = :'inv_c'::uuid), 'void', 'C: the first-period invoice was voided');
+select is((select array_agg(type order by type) from public.subscription_events where subscription_id = :'sub_c'::uuid), array['started', 'trial_started'], 'C: history holds the start and the trial');
 
 -- -----------------------------------------------------------------------------
 -- Invariants the database enforces on its own

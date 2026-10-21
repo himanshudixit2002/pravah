@@ -102,7 +102,12 @@ export type AcceptInviteInput = z.input<typeof AcceptInviteInputSchema>;
 export const RevokeInviteInputSchema = z.object({ inviteId: UuidSchema });
 export type RevokeInviteInput = z.input<typeof RevokeInviteInputSchema>;
 
-export const ChangeMemberRoleInputSchema = z.object({ memberId: UuidSchema, roleId: UuidSchema });
+/** `expectedVersion` is optional: the SQL function re-checks the owner rules on the live row anyway. */
+export const ChangeMemberRoleInputSchema = z.object({
+  memberId: UuidSchema,
+  roleId: UuidSchema,
+  expectedVersion: VersionSchema.optional(),
+});
 export type ChangeMemberRoleInput = z.input<typeof ChangeMemberRoleInputSchema>;
 
 export const SetMemberBranchesInputSchema = z.object({
@@ -118,7 +123,10 @@ export const MemberRefInputSchema = z.object({
 });
 export type MemberRefInput = z.input<typeof MemberRefInputSchema>;
 
-export const RemoveMemberInputSchema = z.object({ memberId: UuidSchema });
+export const RemoveMemberInputSchema = z.object({
+  memberId: UuidSchema,
+  expectedVersion: VersionSchema.optional(),
+});
 export type RemoveMemberInput = z.input<typeof RemoveMemberInputSchema>;
 
 const PermissionKeysSchema = z.array(z.string().regex(PERMISSION_KEY_PATTERN)).min(1).max(200);
