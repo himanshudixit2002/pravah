@@ -32,6 +32,26 @@ export const MemberRemoved = defineEvent(
   z.object({ organizationId: UuidSchema, userId: UuidSchema }),
 );
 
+/**
+ * An invitation was created. The notifications module turns it into an email / SMS carrying the
+ * accept link; the token is therefore part of the payload (the outbox is service-role only).
+ */
+export const MemberInvited = defineEvent(
+  'MemberInvited',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    inviteId: UuidSchema,
+    email: z.string().nullable(),
+    phone: z.string().nullable(),
+    roleKey: z.string(),
+    branchIds: z.array(UuidSchema).nullable(),
+    invitedBy: UuidSchema,
+    expiresAt: IsoDateTimeSchema,
+    token: z.string().min(1),
+  }),
+);
+
 export const BranchCreated = defineEvent(
   'BranchCreated',
   1,
@@ -53,6 +73,7 @@ export const organizationEvents = {
   OrganizationCreated,
   MemberJoined,
   MemberRemoved,
+  MemberInvited,
   BranchCreated,
   OrganizationVerified,
 } as const;

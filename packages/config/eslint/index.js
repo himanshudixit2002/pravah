@@ -167,9 +167,28 @@ export function moduleConfig(options) {
           {
             patterns: [
               {
-                group: ['**', '!@pravah/kernel', '!@pravah/events', '!./**', '!../**'],
+                // Anything that is not @pravah/kernel, @pravah/events or a relative path.
+                regex: '^(?!@pravah/(kernel|events)$)(?!\\.{1,2}/).+',
                 message:
                   'Domain code is framework-free: it may import only @pravah/kernel, @pravah/events and sibling domain files.',
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      files: ['src/domain/**/*.test.ts'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                regex:
+                  '^(?!@pravah/(kernel|events|testing)$)(?!(vitest|fast-check)$)(?!\\.{1,2}/).+',
+                message:
+                  'Domain tests may import only @pravah/kernel, @pravah/events, @pravah/testing, vitest, fast-check and domain files.',
               },
             ],
           },

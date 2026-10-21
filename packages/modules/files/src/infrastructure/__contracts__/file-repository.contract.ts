@@ -1,0 +1,261 @@
+import { asId, unwrapOrThrow, type OrganizationId, type UserId } from '@pravah/kernel';
+import { type ContractSuite, WELL_KNOWN } from '@pravah/testing';
+import { expect, it } from 'vitest';
+import { StoredFile } from '../../domain/file';
+import { type FileRepository } from '../../domain/ports';
+import { type FileId, type FilePurpose } from '../../domain/types';
+import { validateUpload } from '../../domain/upload-policy';
+
+export interface FileRepositoryFixture {
+  readonly repository: FileRepository;
+  /** Events the unit of work published, by name. */
+  publishedEventNames(): readonly string[];
+}
+
+let counter = 0;
+function fileId(): FileId {
+  counter += 1;
+  return asId<'FileId'>(`10000000-0000-4000-8000-${counter.toString(16).padStart(12, '0')}`);
+}
+
+export interface PendingOptions {
+  readonly purpose?: FilePurpose;
+  readonly organizationId?: OrganizationId | null;
+  readonly ownerUserId?: UserId | null;
+  readonly sizeBytes?: number;
+  readonly now?: Date;
+  readonly owner?: { ownerType: string; ownerId: string };
+}
+
+/** A pending organization file (or a user file when `ownerUserId` is given). */
+export function pendingFile(options: PendingOptions = {}): StoredFile {
+  const purpose = options.purpose ?? 'product_image';
+  const spec = unwrapOrThrow(
+    validateUpload({
+      purpose,
+      contentType: purpose === 'invoice_pdf' ? 'application/pdf' : 'image/png',
+      sizeBytes: options.sizeBytes ?? 100,
+    }),
+  );
+  const id = fileId();
+  const organizationId =
+    options.organizationId === undefined ? WELL_KNOWN.organizationA : options.organizationId;
+  const ownerUserId = options.ownerUserId ?? null;
+  return unwrapOrThrow(
+    StoredFile.create({
+      id,
+      spec,
+      path: `${organizationId ?? `users/${ownerUserId ?? 'x'}`}/${purpose}/${id}.${spec.extension}`,
+      organizationId,
+      ownerUserId,
+      declaredSizeBytes: options.sizeBytes ?? 100,
+      owner: options.owner,
+      actorId: WELL_KNOWN.ownerA,
+      now: options.now ?? new Date('2026-04-01T09:00:00.000Z'),
+    }),
+  );
+}
+
+const meta = (n: number) => ({
+  eventId: `20000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`,
+  occurredAt: new Date('2026-04-01T10:00:00.000Z'),
+  actorId: WELL_KNOWN.ownerA,
+  correlationId: 'corr',
+});
+
+export const fileRepositoryContract: ContractSuite<FileRepositoryFixture> = (factory) => {
+  it('inserts a pending file and finds it by id', async () => {
+    const { repository } = await factory();
+    const file = pendingFile();
+    expect((await repository.insert(file)).ok).toBe(true);
+    const found = await repository.findById(file.id);
+    expect(found.ok).toBe(true);
+    if (!found.ok || found.value === null) throw new Error('expected the file');
+    expect(found.value.snapshot()).toMatchObject({
+      id: file.id,
+      status: 'pending',
+      purpose: 'product_image',
+      ownerType: 'organization',
+      ownerId: WELL_KNOWN.organizationA,
+      version: 1,
+    });
+    const unknown = await repository.findById(fileId());
+    expect(unknown.ok && unknown.value === null).toBe(true);
+  });
+
+  it('refuses a duplicate id or path', async () => {
+    const { repository } = await factory();
+    const file = pendingFile();
+    expect((await repository.insert(file)).ok).toBe(true);
+    const again = await repository.insert(file);
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.error.code).toBe('CONFLICT');
+    const samePath = StoredFile.rehydrate({
+      ...pendingFile().snapshot(),
+      path: file.snapshot().path,
+    });
+    const collision = await repository.insert(samePath);
+    expect(!collision.ok && collision.error.code).toBe('CONFLICT');
+  });
+
+  it('finalizes pending -> ready, records sizes and publishes FileUploaded exactly once', async () => {
+    const fixture = await factory();
+    const file = pendingFile();
+    await fixture.repository.insert(file);
+    unwrapOrThrow(
+      file.finalize({ sizeBytes: 4321, width: 10, height: 20, checksum: 'abc' }, meta(1)),
+    );
+    const saved = await fixture.repository.finalize(file);
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    expect(saved.value.snapshot()).toMatchObject({
+      status: 'ready',
+      sizeBytes: 4321,
+      width: 10,
+      height: 20,
+      checksum: 'abc',
+      version: 2,
+    });
+    expect(fixture.publishedEventNames()).toEqual(['FileUploaded']);
+    expect(file.pullEvents()).toEqual([]);
+    const again = await fixture.repository.finalize(saved.value);
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.error.code).toBe('INVALID_STATE_TRANSITION');
+    const missing = await fixture.repository.finalize(pendingFile());
+    expect(missing.ok).toBe(false);
+  });
+
+  it('saves with optimistic concurrency', async () => {
+    const { repository } = await factory();
+    const file = pendingFile();
+    await repository.insert(file);
+    unwrapOrThrow(file.attachTo({ ownerType: 'product', ownerId: 'p-1' }, new Date()));
+    const first = await repository.save(file);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.value.snapshot()).toMatchObject({
+      ownerType: 'product',
+      ownerId: 'p-1',
+      version: 2,
+    });
+    // `file` still carries version 1: a stale write must be refused.
+    unwrapOrThrow(file.attachTo({ ownerType: 'product', ownerId: 'p-2' }, new Date()));
+    const stale = await repository.save(file);
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe('CONFLICT');
+    const fresh = first.value;
+    unwrapOrThrow(fresh.markDeleted(new Date('2026-04-02T00:00:00.000Z')));
+    const deleted = await repository.save(fresh);
+    expect(deleted.ok).toBe(true);
+    if (deleted.ok)
+      expect(deleted.value.snapshot()).toMatchObject({ status: 'deleted', version: 3 });
+    const ghost = await repository.save(pendingFile());
+    expect(ghost.ok).toBe(false);
+  });
+
+  it('lists files for an owner newest first with keyset pagination and hides deleted ones', async () => {
+    const { repository } = await factory();
+    const owner = { ownerType: 'product', ownerId: 'prod-1' };
+    const times = [
+      '2026-04-01T09:00:00.000Z',
+      '2026-04-01T09:00:01.000Z',
+      '2026-04-01T09:00:01.000Z',
+      '2026-04-01T09:00:02.000Z',
+    ];
+    const files = times.map((now) => pendingFile({ owner, now: new Date(now) }));
+    for (const f of files) expect((await repository.insert(f)).ok).toBe(true);
+    await repository.insert(pendingFile({ owner: { ownerType: 'product', ownerId: 'other' } }));
+    await repository.insert(pendingFile({ owner, organizationId: WELL_KNOWN.organizationB }));
+    const deletedFile = pendingFile({ owner, now: new Date('2026-04-01T09:00:03.000Z') });
+    await repository.insert(deletedFile);
+    unwrapOrThrow(deletedFile.markDeleted(new Date()));
+    await repository.save(deletedFile);
+
+    const base = { organizationId: WELL_KNOWN.organizationA, ...owner };
+    const page1 = await repository.listForOwner({ ...base, page: { limit: 2 } });
+    expect(page1.ok).toBe(true);
+    if (!page1.ok) return;
+    expect(page1.value.items).toHaveLength(2);
+    expect(page1.value.nextCursor).not.toBeNull();
+    const page2 = await repository.listForOwner({
+      ...base,
+      page: { limit: 2, cursor: page1.value.nextCursor ?? '' },
+    });
+    expect(page2.ok).toBe(true);
+    if (!page2.ok) return;
+    expect(page2.value.items).toHaveLength(2);
+    expect(page2.value.nextCursor).toBeNull();
+    const seen = [...page1.value.items, ...page2.value.items].map((f) => f.id);
+    expect(new Set(seen).size).toBe(4);
+    expect(seen).toEqual(expect.arrayContaining(files.map((f) => f.id)));
+    const created = [...page1.value.items, ...page2.value.items].map((f) =>
+      f.snapshot().createdAt.getTime(),
+    );
+    expect([...created].sort((a, b) => b - a)).toEqual(created);
+
+    const withDeleted = await repository.listForOwner({
+      ...base,
+      includeDeleted: true,
+      page: { limit: 10 },
+    });
+    expect(withDeleted.ok && withDeleted.value.items.length).toBe(5);
+    const byPurpose = await repository.listForOwner({
+      ...base,
+      purpose: 'logo',
+      page: { limit: 10 },
+    });
+    expect(byPurpose.ok && byPurpose.value.items.length).toBe(0);
+    const badCursor = await repository.listForOwner({ ...base, page: { limit: 2, cursor: '!!!' } });
+    expect(badCursor.ok).toBe(false);
+  });
+
+  it('sums quota over organization-owned pending and ready files only', async () => {
+    const { repository } = await factory();
+    const pending = pendingFile({ sizeBytes: 100 });
+    const ready = pendingFile({ sizeBytes: 250 });
+    const deleted = pendingFile({ sizeBytes: 1000 });
+    const userOwned = pendingFile({
+      purpose: 'avatar',
+      organizationId: null,
+      ownerUserId: WELL_KNOWN.ownerA,
+      sizeBytes: 5000,
+    });
+    const otherOrg = pendingFile({ organizationId: WELL_KNOWN.organizationB, sizeBytes: 7000 });
+    for (const f of [pending, ready, deleted, userOwned, otherOrg]) {
+      expect((await repository.insert(f)).ok).toBe(true);
+    }
+    unwrapOrThrow(ready.finalize({ sizeBytes: 300 }, meta(2)));
+    expect((await repository.finalize(ready)).ok).toBe(true);
+    unwrapOrThrow(deleted.markDeleted(new Date()));
+    expect((await repository.save(deleted)).ok).toBe(true);
+    const used = await repository.quotaUsed(WELL_KNOWN.organizationA);
+    expect(used.ok && used.value).toBe(400);
+    const other = await repository.quotaUsed(WELL_KNOWN.organizationB);
+    expect(other.ok && other.value).toBe(7000);
+  });
+
+  it('lists purgeable files oldest first and removes rows', async () => {
+    const { repository } = await factory();
+    const old = pendingFile();
+    const recent = pendingFile();
+    const alive = pendingFile();
+    for (const f of [old, recent, alive]) await repository.insert(f);
+    unwrapOrThrow(old.markDeleted(new Date('2026-03-01T00:00:00.000Z')));
+    unwrapOrThrow(recent.markDeleted(new Date('2026-04-01T00:00:00.000Z')));
+    await repository.save(old);
+    await repository.save(recent);
+    const purgeable = await repository.listDeletedBefore(new Date('2026-03-15T00:00:00.000Z'), 10);
+    expect(purgeable.ok).toBe(true);
+    if (!purgeable.ok) return;
+    expect(purgeable.value.map((f) => f.id)).toEqual([old.id]);
+    const all = await repository.listDeletedBefore(new Date('2026-05-01T00:00:00.000Z'), 1);
+    expect(all.ok && all.value.map((f) => f.id)).toEqual([old.id]);
+    const removed = await repository.remove([old.id, recent.id, fileId()]);
+    expect(removed.ok && removed.value).toBe(2);
+    expect((await repository.findById(old.id)).ok).toBe(true);
+    const gone = await repository.findById(old.id);
+    expect(gone.ok && gone.value).toBeNull();
+    const none = await repository.remove([]);
+    expect(none.ok && none.value).toBe(0);
+  });
+};

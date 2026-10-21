@@ -1,0 +1,130 @@
+import { type SupabaseClient } from '@supabase/supabase-js';
+import { type EventPublisher } from '@pravah/events';
+import { SequentialIdGenerator, systemClock, type Clock, type IdGenerator } from '@pravah/kernel';
+import { InMemoryFileRepository } from './in-memory-file-repository';
+import { InMemoryFileStorage, type InMemoryFileStorageOptions } from './in-memory-file-storage';
+import { NoopMetadataStripper } from './noop-metadata-stripper';
+import { SupabaseFileRepository } from './supabase-file-repository';
+import { SupabaseFileStorage } from './supabase-file-storage';
+import { AttachFileUseCase } from '../application/attach-file';
+import { DeleteFileUseCase } from '../application/delete-file';
+import { DEFAULT_FILES_CONFIG, type FilesConfig, type FilesDeps } from '../application/deps';
+import { FinalizeUploadUseCase } from '../application/finalize-upload';
+import { GetFileUrlUseCase } from '../application/get-file-url';
+import { ListFilesForOwnerUseCase } from '../application/list-files-for-owner';
+import { PurgeDeletedFilesUseCase } from '../application/purge-deleted-files';
+import { GetFileQuery } from '../application/queries/get-file';
+import { GetStorageUsageQuery } from '../application/queries/get-storage-usage';
+import { RequestUploadUseCase } from '../application/request-upload';
+import {
+  type FileRepository,
+  type FileStorage,
+  type MetadataStripper,
+  type StorageQuotaPolicy,
+} from '../domain/ports';
+import { createStorageQuotaPolicy } from '../domain/quota';
+
+/** The wired module: every use case and query, plus the ports the composition root may reuse. */
+export interface FilesModule {
+  readonly requestUpload: RequestUploadUseCase;
+  readonly finalizeUpload: FinalizeUploadUseCase;
+  readonly getFileUrl: GetFileUrlUseCase;
+  readonly deleteFile: DeleteFileUseCase;
+  readonly attachFile: AttachFileUseCase;
+  readonly listFilesForOwner: ListFilesForOwnerUseCase;
+  readonly purgeDeletedFiles: PurgeDeletedFilesUseCase;
+  readonly getFile: GetFileQuery;
+  readonly getStorageUsage: GetStorageUsageQuery;
+  readonly metadataStripper: MetadataStripper;
+  readonly deps: FilesDeps;
+}
+
+export interface FilesModuleDeps {
+  readonly storage: FileStorage;
+  readonly repository: FileRepository;
+  readonly ids: IdGenerator;
+  readonly quota?: StorageQuotaPolicy | undefined;
+  readonly metadataStripper?: MetadataStripper | undefined;
+  readonly config?: Partial<FilesConfig> | undefined;
+}
+
+/** Composition helper: adapters in, use cases out. Apps call this from their container. */
+export function createFilesModule(input: FilesModuleDeps): FilesModule {
+  const deps: FilesDeps = {
+    storage: input.storage,
+    repository: input.repository,
+    ids: input.ids,
+    quota: input.quota ?? createStorageQuotaPolicy(),
+    config: { ...DEFAULT_FILES_CONFIG, ...input.config },
+  };
+  return {
+    requestUpload: new RequestUploadUseCase(deps),
+    finalizeUpload: new FinalizeUploadUseCase(deps),
+    getFileUrl: new GetFileUrlUseCase(deps),
+    deleteFile: new DeleteFileUseCase(deps),
+    attachFile: new AttachFileUseCase(deps),
+    listFilesForOwner: new ListFilesForOwnerUseCase(deps),
+    purgeDeletedFiles: new PurgeDeletedFilesUseCase(deps),
+    getFile: new GetFileQuery(deps),
+    getStorageUsage: new GetStorageUsageQuery(deps),
+    metadataStripper: input.metadataStripper ?? new NoopMetadataStripper(),
+    deps,
+  };
+}
+
+export interface InMemoryFilesOptions {
+  readonly clock?: Clock | undefined;
+  readonly ids?: IdGenerator | undefined;
+  /** Receives `FileUploaded` when an upload is finalized (tests pass the harness bus). */
+  readonly publisher?: EventPublisher | undefined;
+  readonly quota?: StorageQuotaPolicy | undefined;
+  readonly config?: Partial<FilesConfig> | undefined;
+  readonly storageOptions?: InMemoryFileStorageOptions | undefined;
+}
+
+export interface InMemoryFiles extends FilesModule {
+  readonly storage: InMemoryFileStorage;
+  readonly repository: InMemoryFileRepository;
+  readonly clock: Clock;
+}
+
+/** Everything in memory: tests, demos and other modules' tests that need a file to exist. */
+export function createInMemoryFiles(options: InMemoryFilesOptions = {}): InMemoryFiles {
+  const clock = options.clock ?? systemClock;
+  const storage = new InMemoryFileStorage(clock, options.storageOptions);
+  const repository = new InMemoryFileRepository(options.publisher);
+  const module = createFilesModule({
+    storage,
+    repository,
+    ids: options.ids ?? new SequentialIdGenerator(),
+    quota: options.quota,
+    config: options.config,
+  });
+  return { ...module, storage, repository, clock };
+}
+
+export interface SupabaseFilesOptions {
+  readonly client: SupabaseClient;
+  readonly ids: IdGenerator;
+  readonly clock?: Clock | undefined;
+  readonly quota?: StorageQuotaPolicy | undefined;
+  readonly metadataStripper?: MetadataStripper | undefined;
+  readonly config?: Partial<FilesConfig> | undefined;
+}
+
+/**
+ * Production wiring over one supabase-js client. Server-side callers (server actions, edge functions)
+ * pass a service-role client for signed URLs on private buckets and an RLS client for row access; both
+ * go through the same adapters, so pick the client per composition root.
+ */
+export function createSupabaseFiles(options: SupabaseFilesOptions): FilesModule {
+  const clock = options.clock ?? systemClock;
+  return createFilesModule({
+    storage: new SupabaseFileStorage(options.client, clock),
+    repository: new SupabaseFileRepository(options.client),
+    ids: options.ids,
+    quota: options.quota,
+    metadataStripper: options.metadataStripper,
+    config: options.config,
+  });
+}
