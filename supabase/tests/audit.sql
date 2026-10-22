@@ -4,7 +4,7 @@
 -- Pattern: fixtures as superuser, ids captured with \gset, roles switched with tests.authenticate_as.
 -- psql does not interpolate :'vars' inside $$ quotes, so dynamic SQL for throws_* is built with format().
 begin;
-select plan(112);
+select plan(138);
 
 -- -----------------------------------------------------------------------------
 -- Schema and helpers
@@ -33,6 +33,17 @@ select is(app.audit_shallow_diff('[1]', '[1]'), '{}'::jsonb, 'equal arrays give 
 select ok(app.audit_is_financial_action('invoice.voided'), 'invoice actions are financial');
 select ok(not app.audit_is_financial_action('product.updated'), 'product actions are not financial');
 select ok(app.audit_is_financial_action('accounting_period.locked'), 'period locks are financial');
+select ok(app.audit_is_financial_action('claim.approved'), 'reward claims are financial');
+select ok(app.audit_is_financial_action('draw.completed'), 'draws are financial');
+-- Same list as FINANCIAL_ACTION_PREFIXES in @pravah/audit (its unit test checks the TS side).
+select is(
+  (select array_agg(prefix) from unnest(array[
+    'invoice.', 'credit_note.', 'debit_note.', 'payment.', 'refund.', 'journal.', 'ledger.',
+    'accounting_period.', 'bank.', 'subscription.', 'billing.', 'expense.', 'purchase.',
+    'vendor_bill.', 'wallet.', 'payout.', 'tax.', 'voucher.', 'coupon.',
+    'claim.', 'draw.', 'prize.', 'reward.']) as prefix
+   where not app.audit_is_financial_action(prefix || 'x')),
+  null::text[], 'every TypeScript financial prefix is financial in SQL too');
 
 -- -----------------------------------------------------------------------------
 -- Fixtures
@@ -192,7 +203,7 @@ select tests.clear_auth();
 -- An expired session (inserted as superuser) is not active and cannot be ended.
 select gen_random_uuid() as expired_session \gset
 insert into public.impersonation_sessions (id, admin_user_id, organization_id, target_user_id, consent_reference, reason, started_at, expires_at)
-values (:'expired_session'::uuid, :'admin'::uuid, :'org_a'::uuid, :'owner_a'::uuid, 'T', 'old', now() - interval '2 hours', now() - interval '1 hour');
+values (:'expired_session'::uuid, :'admin'::uuid, :'org_a'::uuid, :'owner_a'::uuid, 'T', 'old', date_trunc('milliseconds', now() - interval '2 hours'), now() - interval '1 hour');
 select tests.authenticate_as(:'admin'::uuid);
 select throws_like(format($$select public.audit_end_impersonation(%L::uuid)$$, :'expired_session'), 'AUDIT_IMPERSONATION_NOT_ACTIVE%', 'expired sessions cannot be ended');
 select is((select count(*) from public.audit_list_impersonation_sessions(p_active_only => true)), 0::bigint, 'expired sessions are not listed as active');
@@ -222,11 +233,43 @@ select is((select count(*) from public.impersonation_sessions), 0::bigint, 'a ca
 select tests.clear_auth();
 
 -- -----------------------------------------------------------------------------
--- Retention purge
+-- Execute grants. Postgres gives PUBLIC execute on new functions and Supabase's default privileges
+-- add explicit grants to anon/authenticated/service_role, so every function revokes by name.
+-- anon runs nothing; worker-only functions are the service role's alone; impersonation is for a
+-- signed-in admin, never the service role. Lists the (role, function) pairs that deviate.
 -- -----------------------------------------------------------------------------
+select is(
+  (select array_agg(r.role || ' ' || f.fn order by f.fn, r.role)
+   from (values
+     ('public.audit_record(text, text, text, uuid, jsonb, jsonb, uuid, text, inet, text, text, uuid, timestamptz)', false, true, true),
+     ('public.audit_list_entries(text, uuid, uuid, uuid, text, text, text, text, text, text, timestamptz, timestamptz, timestamptz, uuid, integer)', false, true, true),
+     ('public.audit_list_impersonation_sessions(uuid, uuid, uuid, uuid, boolean, timestamptz, uuid, integer)', false, true, true),
+     ('public.audit_start_impersonation(uuid, uuid, text, text, integer, inet, text, text)', false, true, false),
+     ('public.audit_end_impersonation(uuid, text)', false, true, false),
+     ('public.audit_purge_expired(integer, integer, integer)', false, false, true),
+     ('app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz)', false, false, true)
+   ) as f(fn, anon_may, authenticated_may, service_may)
+   cross join lateral (values ('anon', f.anon_may), ('authenticated', f.authenticated_may), ('service_role', f.service_may)) as r(role, expected)
+   where has_function_privilege(r.role, f.fn, 'execute') <> r.expected),
+  null::text[], 'execute grants match the matrix for every audit function');
+
+-- -----------------------------------------------------------------------------
+-- Retention purge: service role only, by grant and by the check inside the function
+-- -----------------------------------------------------------------------------
+select ok(not has_function_privilege('anon', 'public.audit_purge_expired(integer, integer, integer)', 'execute'), 'anon has no execute on the purge');
+select ok(not has_function_privilege('authenticated', 'public.audit_purge_expired(integer, integer, integer)', 'execute'), 'authenticated has no execute on the purge');
+select ok(has_function_privilege('service_role', 'public.audit_purge_expired(integer, integer, integer)', 'execute'), 'service_role may execute the purge');
+select ok(not has_function_privilege('anon', 'app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz)', 'execute'), 'anon has no execute on app.audit_append');
+select ok(not has_function_privilege('authenticated', 'app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz)', 'execute'), 'authenticated has no execute on app.audit_append');
+
 select id as old_fin from app.audit_append(:'org_a'::uuid, null, 'system', 'invoice.voided', 'invoice', 'old', null, null, null, null, 'c-old', null, now() - interval '2600 days') \gset
 select id as mid_fin from app.audit_append(:'org_a'::uuid, null, 'system', 'invoice.voided', 'invoice', 'mid', null, null, null, null, 'c-mid', null, now() - interval '1200 days') \gset
 select id as old_plain from app.audit_append(:'org_a'::uuid, null, 'system', 'product.updated', 'product', 'old', null, null, null, null, 'c-old2', null, now() - interval '1200 days') \gset
+-- A plain superuser session carries no service-role claim, so even it is refused.
+select throws_like($$select public.audit_purge_expired()$$, 'FORBIDDEN%', 'without a service-role claim nobody purges, superuser included');
+select set_config('request.jwt.claims', '{"role":"service_role"}', true),
+       set_config('request.jwt.claim.role', 'service_role', true),
+       set_config('request.jwt.claim.sub', '', true);
 select throws_like($$select public.audit_purge_expired(10, 10)$$, 'AUDIT_RETENTION_BELOW_MINIMUM%', 'retention floors are enforced');
 select throws_like($$select public.audit_purge_expired(1095, 2555, 0)$$, 'VALIDATION_FAILED%', 'the purge limit is validated');
 select is(public.audit_purge_expired(), 2, 'the purge deletes the two expired entries');
@@ -234,9 +277,76 @@ select is((select count(*) from public.audit_entries where id in (:'old_fin'::uu
 select is((select count(*) from public.audit_entries where id = :'mid_fin'::uuid), 1::bigint, 'financial entries within seven years stay');
 select is((select count(*) from public.audit_entries where action = 'platform.audit.purged' and organization_id is null), 1::bigint, 'the purge is audited as a platform entry');
 select is(public.audit_purge_expired(), 0, 'a second purge finds nothing');
+select tests.clear_auth();
 select throws_like(format($$delete from public.audit_entries where id = %L$$, :'mid_fin'), 'AUDIT_ENTRIES_IMMUTABLE%', 'the purge flag does not leak past the function');
 select tests.authenticate_as(:'admin'::uuid);
 select throws_ok($$select public.audit_purge_expired()$$, '42501', null, 'authenticated users cannot run the purge');
+select tests.clear_auth();
+-- On Supabase, default privileges grant EXECUTE on every new public function to anon and
+-- authenticated. Emulate such a leaked grant: the role check inside the function still refuses.
+grant execute on function public.audit_purge_expired(integer, integer, integer) to anon, authenticated;
+select tests.authenticate_as(:'admin'::uuid);
+select throws_like($$select public.audit_purge_expired()$$, 'FORBIDDEN%', 'even with execute granted, a platform admin cannot purge');
+select tests.clear_auth();
+select tests.authenticate_as_anon();
+select throws_like($$select public.audit_purge_expired()$$, 'FORBIDDEN%', 'nor can anon');
+select tests.clear_auth();
+revoke execute on function public.audit_purge_expired(integer, integer, integer) from anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Keyset pagination with millisecond cursors (what a JavaScript client sends back)
+-- -----------------------------------------------------------------------------
+-- Entries written in one transaction share now(); a cursor on one of them must still reach the
+-- others. The microseconds are passed explicitly to prove they are dropped at write time.
+select id as tie_1 from app.audit_append(:'org_a'::uuid, null, 'system', 'keyset.tie', 'thing', 't1', null, null, null, null, 'c-tie', null, '2026-01-01T00:00:00.123456Z') \gset
+select id as tie_2 from app.audit_append(:'org_a'::uuid, null, 'system', 'keyset.tie', 'thing', 't2', null, null, null, null, 'c-tie', null, '2026-01-01T00:00:00.123456Z') \gset
+select id as tie_3 from app.audit_append(:'org_a'::uuid, null, 'system', 'keyset.tie', 'thing', 't3', null, null, null, null, 'c-tie', null, '2026-01-01T00:00:00.123456Z') \gset
+select is((select occurred_at from public.audit_entries where id = :'tie_1'::uuid), '2026-01-01T00:00:00.123Z'::timestamptz, 'occurred_at is stored at millisecond precision');
+select is((select count(*) from public.audit_entries where occurred_at <> date_trunc('milliseconds', occurred_at)), 0::bigint, 'no entry carries sub-millisecond precision');
+select throws_ok(
+  format($$insert into public.audit_entries (organization_id, actor_type, action, subject_type, subject_id, correlation_id, occurred_at) values (%L, 'system', 'x.y', 'x', '1', 'c', '2026-01-01T00:00:00.123456Z')$$, :'org_a'),
+  '23514', null, 'a direct write with microseconds is rejected by the check constraint');
+select tests.authenticate_as(:'owner_a'::uuid);
+select occurred_at as tie_at, id as tie_id
+  from (select * from public.audit_list_entries('organization', :'org_a'::uuid, p_action => 'keyset.tie', p_limit => 2) order by occurred_at desc, id desc) page
+  offset 1 limit 1 \gset
+select is(
+  (select count(*) from public.audit_list_entries('organization', :'org_a'::uuid, p_action => 'keyset.tie',
+     p_cursor_occurred_at => date_trunc('milliseconds', :'tie_at'::timestamptz), p_cursor_id => :'tie_id'::uuid, p_limit => 2)),
+  1::bigint, 'a millisecond cursor on the second tied row reaches the third');
+select is(
+  (select id from public.audit_list_entries('organization', :'org_a'::uuid, p_action => 'keyset.tie',
+     p_cursor_occurred_at => date_trunc('milliseconds', :'tie_at'::timestamptz), p_cursor_id => :'tie_id'::uuid, p_limit => 2)),
+  (select id from public.audit_entries where action = 'keyset.tie' order by id limit 1), 'and it is the tied row with the smallest id');
+
+-- A member cannot claim an event id: audit_record ignores it for authenticated callers, so the
+-- real handler's record for that event is never turned into a no-op.
+select id as member_ev1 from public.audit_record('thing.poked', 'thing', 'e1', :'org_a'::uuid, null, null, null, null, null, null, 'c-ev', 'eeeeeeee-0000-4000-8000-000000000002'::uuid) \gset
+select id as member_ev2 from public.audit_record('thing.poked', 'thing', 'e2', :'org_a'::uuid, null, null, null, null, null, null, 'c-ev', 'eeeeeeee-0000-4000-8000-000000000002'::uuid) \gset
+select is((select event_id from public.audit_entries where id = :'member_ev1'::uuid), null::uuid, 'a signed-in user cannot attach an event id');
+select isnt(:'member_ev1'::uuid, :'member_ev2'::uuid, 'so two such records never deduplicate into one');
+select tests.clear_auth();
+select set_config('request.jwt.claims', '{"role":"service_role"}', true),
+       set_config('request.jwt.claim.role', 'service_role', true),
+       set_config('request.jwt.claim.sub', '', true);
+select id as svc_ev from public.audit_record('thing.poked', 'thing', 'e3', :'org_a'::uuid, null, null, null, null, null, null, 'c-ev', 'eeeeeeee-0000-4000-8000-000000000002'::uuid) \gset
+select is((select event_id from public.audit_entries where id = :'svc_ev'::uuid), 'eeeeeeee-0000-4000-8000-000000000002'::uuid, 'the service role records the event id');
+select is((select subject_id from public.audit_entries where id = :'svc_ev'::uuid), 'e3', 'in a row of its own, not the member''s');
+select tests.clear_auth();
+
+-- -----------------------------------------------------------------------------
+-- Impersonation sessions started in one transaction share started_at and still page correctly
+-- -----------------------------------------------------------------------------
+select tests.authenticate_as(:'admin'::uuid);
+select id as session_2 from public.audit_start_impersonation(:'org_a'::uuid, :'cashier'::uuid, 'TICKET-2', 'Check the till', 30) \gset
+select id as session_3 from public.audit_start_impersonation(:'org_a'::uuid, :'accountant'::uuid, 'TICKET-3', 'Check the ledger', 30) \gset
+select is((select started_at from public.impersonation_sessions where id = :'session_2'::uuid), (select started_at from public.impersonation_sessions where id = :'session_3'::uuid), 'sessions started in one transaction share started_at');
+select is((select count(*) from public.impersonation_sessions where started_at <> date_trunc('milliseconds', started_at)), 0::bigint, 'started_at is stored at millisecond precision');
+select started_at as s_at, id as s_id from public.audit_list_impersonation_sessions(p_active_only => true, p_limit => 1) \gset
+select is(:'s_id'::uuid, greatest(:'session_2'::uuid, :'session_3'::uuid), 'page 1 is the active session with the larger id');
+select id as s_next from public.audit_list_impersonation_sessions(p_active_only => true, p_cursor_started_at => date_trunc('milliseconds', :'s_at'::timestamptz), p_cursor_id => :'s_id'::uuid, p_limit => 1) \gset
+select is(:'s_next'::uuid, least(:'session_2'::uuid, :'session_3'::uuid), 'a millisecond cursor reaches the other tied session');
+select is((select count(*) from public.audit_list_impersonation_sessions(p_active_only => true, p_cursor_started_at => date_trunc('milliseconds', :'s_at'::timestamptz), p_cursor_id => :'s_next'::uuid, p_limit => 1)), 0::bigint, 'and nothing follows');
 select tests.clear_auth();
 
 select * from finish();

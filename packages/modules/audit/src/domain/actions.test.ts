@@ -60,4 +60,17 @@ describe('isFinancialAction', () => {
     for (const prefix of FINANCIAL_ACTION_PREFIXES)
       expect(isFinancialAction(`${prefix}x`)).toBe(true);
   });
+
+  it('keeps reward claims, draws and prizes for the financial period (they decide who gets value)', () => {
+    // three of the sensitive events the audit handlers record
+    expect(isFinancialAction('claim.approved')).toBe(true);
+    expect(isFinancialAction('claim.rejected')).toBe(true);
+    expect(isFinancialAction('draw.completed')).toBe(true);
+    expect(isFinancialAction('prize.fulfilled')).toBe(true);
+    expect(isFinancialAction('reward.granted')).toBe(true);
+    // the other sensitive events stay on the default period unless their subject is financial
+    expect(isFinancialAction('review.moderated')).toBe(false);
+    expect(isFinancialAction('organization_member.removed')).toBe(false);
+    expect(isFinancialAction('claims.listed')).toBe(false);
+  });
 });

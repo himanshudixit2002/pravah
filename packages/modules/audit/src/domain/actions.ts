@@ -59,6 +59,11 @@ export const FINANCIAL_ACTION_PREFIXES = [
   'tax.',
   'voucher.',
   'coupon.',
+  // reward claims, draws and prizes decide who receives something of value
+  'claim.',
+  'draw.',
+  'prize.',
+  'reward.',
 ] as const;
 
 export function isFinancialAction(action: string): boolean {

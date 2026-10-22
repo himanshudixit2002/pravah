@@ -29,7 +29,7 @@ import { InMemoryAuditTrail } from './in-memory-audit-trail';
 import { InMemoryImpersonationSessions } from './in-memory-impersonation-sessions';
 import { rpcClientFrom, type RpcClient } from './rpc-client';
 import { SupabaseAuditEntryQuery } from './supabase-audit-entry-query';
-import { SupabaseAuditTrail } from './supabase-audit-trail';
+import { SupabaseAuditTrail, type SupabaseAuditTrailOptions } from './supabase-audit-trail';
 import { SupabaseImpersonationSessions } from './supabase-impersonation-sessions';
 
 /** Everything the composition root wires into server actions, edge functions and the worker. */
@@ -82,17 +82,19 @@ export function assembleAuditModule(adapters: AuditAdapters): AuditModule {
   };
 }
 
-export type AuditModuleDeps = { readonly clock?: Clock | undefined } & (
-  { readonly supabase: SupabaseClient } | { readonly rpc: RpcClient }
-);
+export type AuditModuleDeps = {
+  readonly clock?: Clock | undefined;
+  /** Batching of the retention purge (worker only); defaults suit a nightly run. */
+  readonly purge?: SupabaseAuditTrailOptions | undefined;
+} & ({ readonly supabase: SupabaseClient } | { readonly rpc: RpcClient });
 
 /**
  * Production wiring. Pass the request-scoped client for server actions (RLS and membership apply)
- * or the service-role client for workers (actor overrides are honoured).
+ * or the service-role client for workers (actor overrides are honoured, and only it may purge).
  */
 export function createAuditModule(deps: AuditModuleDeps): AuditModule {
   const rpc = 'rpc' in deps ? deps.rpc : rpcClientFrom(deps.supabase);
-  const trail = new SupabaseAuditTrail(rpc);
+  const trail = new SupabaseAuditTrail(rpc, deps.purge);
   return assembleAuditModule({
     trail,
     query: new SupabaseAuditEntryQuery(rpc),

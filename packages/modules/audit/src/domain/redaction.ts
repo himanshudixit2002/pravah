@@ -20,6 +20,11 @@ const RULES_BY_TOKEN: ReadonlyMap<string, RedactionRule> = new Map<string, Redac
   ['cvv', 'full'],
   ['authorization', 'full'],
   ['credential', 'full'],
+  // one-word spellings of the qualified keys below (`apikey`, `X-APIKEY`)
+  ['apikey', 'full'],
+  ['privatekey', 'full'],
+  ['accesskey', 'full'],
+  ['secretkey', 'full'],
   ['pan', 'keep_last_4'],
   ['gstin', 'keep_last_4'],
   ['aadhaar', 'keep_last_4'],
@@ -29,6 +34,19 @@ const RULES_BY_TOKEN: ReadonlyMap<string, RedactionRule> = new Map<string, Redac
   ['email', 'email'],
 ]);
 
+/** `key` is harmless alone (`primaryKey`, `cacheKey`) but names a secret right after one of these. */
+const KEY_QUALIFIERS: ReadonlySet<string> = new Set([
+  'api',
+  'private',
+  'access',
+  'secret',
+  'signing',
+  'encryption',
+]);
+
+/** `gst` alone is usually a tax amount; followed by one of these it is the registration number. */
+const GST_NUMBER_QUALIFIERS: ReadonlySet<string> = new Set(['number', 'no', 'num', 'id']);
+
 function tokensOf(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -37,14 +55,33 @@ function tokensOf(key: string): string[] {
     .filter((token) => token.length > 0);
 }
 
-/** The rule a key triggers, or `null` when the key is not sensitive. Plurals (`tokens`) match too. */
+function singular(token: string): string {
+  return token.endsWith('s') ? token.slice(0, -1) : token;
+}
+
+function ruleForToken(token: string): RedactionRule | null {
+  return RULES_BY_TOKEN.get(token) ?? RULES_BY_TOKEN.get(singular(token)) ?? null;
+}
+
+/**
+ * The rule a key triggers, or `null` when the key is not sensitive. Plurals (`tokens`) match too.
+ * Two-token compounds are handled here: `apiKey` is a secret although `key` is not, `gstNumber`
+ * is a registration number although `gst` is an amount, and `pinCode` (an Indian postal code) is
+ * an address field, not a PIN.
+ */
 export function sensitiveRuleFor(key: string): RedactionRule | null {
-  for (const token of tokensOf(key)) {
-    const direct = RULES_BY_TOKEN.get(token);
+  const tokens = tokensOf(key);
+  for (const [index, token] of tokens.entries()) {
+    const previous = tokens[index - 1];
+    const next = tokens[index + 1];
+    if (singular(token) === 'pin' && next !== undefined && singular(next) === 'code') continue;
+    const direct = ruleForToken(token);
     if (direct) return direct;
-    if (token.endsWith('s')) {
-      const singular = RULES_BY_TOKEN.get(token.slice(0, -1));
-      if (singular) return singular;
+    if (singular(token) === 'key' && previous !== undefined && KEY_QUALIFIERS.has(previous)) {
+      return 'full';
+    }
+    if (token === 'gst' && next !== undefined && GST_NUMBER_QUALIFIERS.has(next)) {
+      return 'keep_last_4';
     }
   }
   return null;

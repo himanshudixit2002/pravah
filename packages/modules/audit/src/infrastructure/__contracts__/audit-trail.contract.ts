@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { FULL_MASK } from '../../domain/redaction';
 import { type AuditEntryQuery, type AuditRetention, type AuditTrail } from '../../domain/ports';
 import { DEFAULT_RETENTION_POLICY } from '../../domain/retention';
+import { collectPages } from './collect-pages';
 
 /** What an adapter under test exposes. `clock` is the store's notion of now (used by purges). */
 export interface AuditStoreUnderTest {
@@ -151,6 +152,25 @@ export const auditTrailContract: ContractSuite<AuditStoreUnderTest> = (factory) 
     expect(byCorrelation.ok && byCorrelation.value.items.length).toBe(0);
     const invalid = await store.query.list(filter, { limit: 2, cursor: 'not-a-cursor' });
     expect(!invalid.ok && invalid.error.code).toBe('AUDIT_INVALID_CURSOR');
+  });
+
+  it('pages through entries that share one timestamp without losing or repeating any', async () => {
+    // One SQL transaction (or one burst of handler calls) gives many entries the same time; the id
+    // breaks the tie, and a cursor taken inside the tie must still reach every remaining entry.
+    const at = store.clock.now();
+    const recorded: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const result = await store.trail.record(
+        { action: 'invoice.voided', subjectType: 'invoice', subjectId: `tie-${i}`, occurredAt: at },
+        service,
+      );
+      if (!result.ok) throw new Error(result.error.code);
+      recorded.push(result.value.id);
+    }
+    const filter = { scope: 'organization' as const, organizationId: WELL_KNOWN.organizationA };
+    const seen = await collectPages((page) => store.query.list(filter, page), 2);
+    expect(seen.map((e) => e.id)).toEqual([...recorded].sort().reverse());
+    expect(seen.every((e) => e.occurredAt.getTime() === at.getTime())).toBe(true);
   });
 
   it('separates platform entries from organization entries', async () => {

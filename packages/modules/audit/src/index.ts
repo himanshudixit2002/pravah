@@ -13,8 +13,6 @@ export const MODULE_NAME = 'audit' as const;
 export {
   ACTOR_TYPES,
   DEVICE_MAX_LENGTH,
-  IP_MAX_LENGTH,
-  isIpAddress,
   isServiceContext,
   prepareAuditEntry,
   type ActorType,
@@ -24,6 +22,7 @@ export {
   type AuditRecordInput,
   type NewAuditEntry,
 } from './domain/audit-entry';
+export { IP_MAX_LENGTH, isIpAddress, parseIp } from './domain/ip';
 export {
   ACTION_MAX_LENGTH,
   ACTION_PATTERN,
@@ -209,7 +208,10 @@ export {
 export {
   AUDIT_PURGE_RPC,
   AUDIT_RECORD_RPC,
+  DEFAULT_PURGE_BATCH_SIZE,
+  DEFAULT_PURGE_MAX_BATCHES,
   SupabaseAuditTrail,
+  type SupabaseAuditTrailOptions,
 } from './infrastructure/supabase-audit-trail';
 export {
   AUDIT_LIST_RPC,

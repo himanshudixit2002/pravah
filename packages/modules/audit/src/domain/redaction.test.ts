@@ -30,6 +30,62 @@ describe('sensitiveRuleFor', () => {
     expect(sensitiveRuleFor('emails')).toBe('email');
   });
 
+  it('masks qualified keys and GST registration numbers', () => {
+    for (const key of [
+      'apiKey',
+      'api_key',
+      'API_KEY',
+      'x-api-key',
+      'apikey',
+      'X-APIKEY',
+      'apiKeys',
+      'privateKey',
+      'private_key',
+      'accessKey',
+      'access_key_id',
+      'secretKey',
+      'signingKey',
+      'encryption_key',
+    ]) {
+      expect(sensitiveRuleFor(key), key).toBe('full');
+    }
+    for (const key of ['gstNumber', 'gst_number', 'gstNo', 'gst_no', 'GST_NUM', 'gstId']) {
+      expect(sensitiveRuleFor(key), key).toBe('keep_last_4');
+    }
+    expect(redactSensitive({ apiKey: 'sk_live_abc', gstNo: '27AAPFU0939F1ZV' })).toEqual({
+      apiKey: FULL_MASK,
+      gstNo: '***********F1ZV',
+    });
+  });
+
+  it('leaves postal PIN codes, plain keys and GST amounts alone, but still masks a PIN', () => {
+    for (const key of [
+      'pinCode',
+      'pin_code',
+      'PIN_CODE',
+      'pincode',
+      'serviceablePinCodes',
+      'key',
+      'primaryKey',
+      'cacheKey',
+      'publicKey',
+      'keyId',
+      'gst',
+      'gstAmount',
+      'gst_rate',
+      'cgst',
+    ]) {
+      expect(isSensitiveKey(key), key).toBe(false);
+    }
+    for (const key of ['pin', 'pins', 'upiPin', 'pin_hash']) {
+      expect(sensitiveRuleFor(key), key).toBe('full');
+    }
+    expect(redactSensitive({ address: { pinCode: '560001' }, upiPin: '1234' })).toEqual({
+      address: { pinCode: '560001' },
+      upiPin: FULL_MASK,
+    });
+  });
+
   it('ignores words that merely contain a sensitive token', () => {
     for (const key of [
       'company',

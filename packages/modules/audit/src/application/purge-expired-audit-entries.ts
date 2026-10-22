@@ -10,8 +10,10 @@ import { createRetentionPolicy } from '../domain/retention';
 import { parseInput } from './validation';
 
 /**
- * Applies the retention policy: a scheduled job (service context) or a platform admin runs it.
- * The store records the purge as a platform audit entry in the same transaction.
+ * Applies the retention policy from the scheduled job (service context). The purge is
+ * platform-wide, so no signed-in user runs it, platform admins included: `audit_purge_expired` is
+ * granted to the service role alone and checks the role again inside. The store records each purge
+ * (each batch, for the Supabase adapter) as a platform audit entry in the same transaction.
  */
 export class PurgeExpiredAuditEntriesUseCase {
   constructor(private readonly retention: AuditRetention) {}
@@ -20,8 +22,11 @@ export class PurgeExpiredAuditEntriesUseCase {
     input: RetentionPolicyInput,
     ctx: ActorContext,
   ): AsyncResult<PurgeExpiredAuditEntriesOutput> {
-    const allowed = isServiceContext(ctx) || (ctx.actorId !== null && ctx.isPlatformAdmin);
-    if (!allowed) return err(CommonErrors.Forbidden({ reason: 'service or platform admin only' }));
+    if (!isServiceContext(ctx)) {
+      return err(
+        CommonErrors.Forbidden({ reason: 'the retention purge runs in a service context' }),
+      );
+    }
     const parsed = parseInput(RetentionPolicyInputSchema, input);
     if (!parsed.ok) return parsed;
     const policy = createRetentionPolicy(parsed.value);

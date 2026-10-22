@@ -8,6 +8,7 @@ import {
   type UserId,
 } from '@pravah/kernel';
 import { AuditErrors } from './errors';
+import { parseIp } from './ip';
 
 export type ImpersonationSessionId = Id<'ImpersonationSessionId'>;
 
@@ -108,7 +109,9 @@ export function prepareImpersonationSession(
     return err(AuditErrors.InvalidImpersonationDuration({ maxMinutes: command.maxMinutes }));
   }
   const device = command.device?.trim() ?? '';
-  const ip = command.ip?.trim() ?? '';
+  // same rule as audit entries: a bad address is AUDIT_INVALID_IP here, not an inet cast error later
+  const ip = parseIp(command.ip);
+  if (!ip.ok) return ip;
   return ok({
     adminUserId: command.adminUserId,
     organizationId: command.organizationId,
@@ -120,7 +123,7 @@ export function prepareImpersonationSession(
     expiresAt: new Date(now.getTime() + minutes * 60_000),
     endedAt: null,
     endedBy: null,
-    ip: ip.length === 0 ? null : ip,
+    ip: ip.value,
     device: device.length === 0 ? null : device,
   });
 }

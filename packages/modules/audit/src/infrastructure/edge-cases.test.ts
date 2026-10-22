@@ -8,6 +8,7 @@ import {
   noopLogger,
 } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
+import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import { prepareImpersonationSession } from '../domain/impersonation';
 import { type AuditTrail } from '../domain/ports';
@@ -88,12 +89,17 @@ describe('InMemoryImpersonationSessions guards and rollback', () => {
 });
 
 describe('rpc plumbing edge cases', () => {
-  it('rpcClientFrom forwards calls to the supabase client', async () => {
+  it('rpcClientFrom forwards calls to the supabase-js client', async () => {
     const fake = new FakeAuditRpcClient({ clock, ids: new SequentialIdGenerator() });
-    const supabaseLike = {
-      rpc: (fn: string, args?: Readonly<Record<string, unknown>>) => fake.rpc(fn, args),
-    };
-    const client = rpcClientFrom(supabaseLike as never);
+    const real = createClient('http://127.0.0.1:54321', 'anon-key', {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    // a real client whose network call is answered by the fake SQL functions
+    const client = rpcClientFrom(
+      Object.assign(real, {
+        rpc: (fn: string, args?: Readonly<Record<string, unknown>>) => fake.rpc(fn, args),
+      }),
+    );
     const response = await client.rpc('audit_list_entries', {
       p_scope: 'all',
       p_organization_id: null,

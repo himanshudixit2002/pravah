@@ -9,8 +9,8 @@ import {
   ReviewModerated,
   SubscriptionChanged,
   VerificationDecided,
-  type AnyDomainEvent,
   type EventMeta,
+  type EventOf,
 } from '@pravah/events';
 import { CommonErrors, err, type ActorContext } from '@pravah/kernel';
 import { WELL_KNOWN, createTestHarness, nextId, resetIds } from '@pravah/testing';
@@ -24,6 +24,8 @@ import {
   createSensitiveEventHandlers,
   mapSensitiveEvent,
   sensitiveEventHandlerName,
+  type MappedSensitiveEvent,
+  type SensitiveEventName,
 } from './sensitive-events';
 
 const ORG = WELL_KNOWN.organizationA;
@@ -41,8 +43,11 @@ function meta(overrides: Partial<EventMeta> = {}): EventMeta {
   };
 }
 
+/** Each event keeps its own type, so the compiler checks samples and expectations per event. */
+type SampleEvents = { readonly [N in SensitiveEventName]: EventOf<N> };
+
 /** One sample per subscribed event, built through the catalog so payloads are always valid. */
-function samples(): Record<(typeof SENSITIVE_EVENT_NAMES)[number], AnyDomainEvent> {
+function samples(): SampleEvents {
   return {
     InvoiceVoided: InvoiceVoided.create(
       {
@@ -147,86 +152,97 @@ function samples(): Record<(typeof SENSITIVE_EVENT_NAMES)[number], AnyDomainEven
   };
 }
 
+/** Maps one sample through the generic signature the handlers use, with `N` kept per event. */
+function mapSample<N extends SensitiveEventName>(
+  events: SampleEvents,
+  name: N,
+): MappedSensitiveEvent {
+  return mapSensitiveEvent<N>(events[name]);
+}
+
+interface Expectation {
+  readonly action: string;
+  readonly subjectType: string;
+  readonly subjectId: string;
+  readonly actor: string | null;
+}
+
 describe('mapSensitiveEvent', () => {
   beforeEach(resetIds);
 
   it('maps every subscribed event to an action, subject and actor', () => {
     const events = samples();
-    const expected: Record<
-      string,
-      { action: string; subjectType: string; subjectKey: string; actor: string | null }
-    > = {
+    // subject ids are read from each typed payload, so a renamed payload field fails to compile
+    const expected: Readonly<Record<SensitiveEventName, Expectation>> = {
       InvoiceVoided: {
         action: 'invoice.voided',
         subjectType: 'invoice',
-        subjectKey: 'invoiceId',
+        subjectId: events.InvoiceVoided.payload.invoiceId,
         actor: WELL_KNOWN.ownerA,
       },
       MemberRemoved: {
         action: 'organization_member.removed',
         subjectType: 'organization_member',
-        subjectKey: 'userId',
+        subjectId: events.MemberRemoved.payload.userId,
         actor: null,
       },
       PeriodLocked: {
         action: 'accounting_period.locked',
         subjectType: 'accounting_period',
-        subjectKey: 'periodId',
+        subjectId: events.PeriodLocked.payload.periodId,
         actor: null,
       },
       SubscriptionChanged: {
         action: 'subscription.changed',
         subjectType: 'subscription',
-        subjectKey: 'subscriptionId',
+        subjectId: events.SubscriptionChanged.payload.subscriptionId,
         actor: null,
       },
       VerificationDecided: {
         action: 'verification.decided',
         subjectType: 'verification_request',
-        subjectKey: 'requestId',
+        subjectId: events.VerificationDecided.payload.requestId,
         actor: ADMIN,
       },
       OrganizationSuspended: {
         action: 'organization.suspended',
         subjectType: 'organization',
-        subjectKey: 'organizationId',
+        subjectId: events.OrganizationSuspended.payload.organizationId,
         actor: ADMIN,
       },
       ClaimApproved: {
         action: 'claim.approved',
         subjectType: 'claim',
-        subjectKey: 'claimId',
+        subjectId: events.ClaimApproved.payload.claimId,
         actor: null,
       },
       ClaimRejected: {
         action: 'claim.rejected',
         subjectType: 'claim',
-        subjectKey: 'claimId',
+        subjectId: events.ClaimRejected.payload.claimId,
         actor: WELL_KNOWN.ownerA,
       },
       DrawCompleted: {
         action: 'draw.completed',
         subjectType: 'draw',
-        subjectKey: 'drawId',
+        subjectId: events.DrawCompleted.payload.drawId,
         actor: null,
       },
       ReviewModerated: {
         action: 'review.moderated',
         subjectType: 'review',
-        subjectKey: 'reviewId',
+        subjectId: events.ReviewModerated.payload.reviewId,
         actor: null,
       },
     };
     for (const name of SENSITIVE_EVENT_NAMES) {
       const event = events[name];
       const want = expected[name];
-      if (!want) throw new Error(name);
-      const mapped = mapSensitiveEvent(event as never);
-      const payload = event.payload as Record<string, unknown>;
+      const mapped = mapSample(events, name);
       expect(mapped.organizationId, name).toBe(ORG);
       expect(mapped.input.action, name).toBe(want.action);
       expect(mapped.input.subjectType, name).toBe(want.subjectType);
-      expect(mapped.input.subjectId, name).toBe(payload[want.subjectKey]);
+      expect(mapped.input.subjectId, name).toBe(want.subjectId);
       expect(mapped.input.after, name).toBe(event.payload);
       expect(mapped.input.eventId, name).toBe(event.id);
       expect(mapped.input.occurredAt?.toISOString(), name).toBe(AT);
@@ -265,7 +281,8 @@ describe('createSensitiveEventHandlers', () => {
     );
     expect(handlers.map((x) => x.event)).toEqual([...SENSITIVE_EVENT_NAMES]);
     h.subscribe(handlers);
-    const events = Object.values(samples());
+    const all = samples();
+    const events = SENSITIVE_EVENT_NAMES.map((name) => all[name]);
     await h.bus.publish(events);
     expect(h.bus.reports.every((r) => r.allSucceeded)).toBe(true);
     expect(trail.entries.length).toBe(events.length);
@@ -275,18 +292,16 @@ describe('createSensitiveEventHandlers', () => {
     expect(voided?.actorType).toBe('user');
     expect(voided?.occurredAt.toISOString()).toBe(AT);
     expect(voided?.correlationId).toBe('corr-ev');
-    expect(voided?.eventId).toBe(events[0]?.id);
+    expect(voided?.eventId).toBe(all.InvoiceVoided.id);
     expect(voided?.after).toMatchObject({ reason: 'duplicate' });
     const draw = trail.entries.find((e) => e.action === 'draw.completed');
     expect(draw?.actorType).toBe('system');
 
     // Redelivery: the dispatcher skips, and even a direct second call is a no-op.
-    const [first] = events;
-    if (!first) throw new Error('no events');
-    await h.bus.publish([first]);
+    await h.bus.publish([all.InvoiceVoided]);
     expect(h.bus.reports.at(-1)?.outcomes[0]?.status).toBe('skipped_duplicate');
     const direct = createSensitiveEventHandler('InvoiceVoided', { trail, clock: h.clock });
-    const again = await direct.handle(first as never, { logger: h.logger, attempt: 2 });
+    const again = await direct.handle(all.InvoiceVoided, { logger: h.logger, attempt: 2 });
     expect(again.ok).toBe(true);
     expect(trail.entries.length).toBe(events.length);
   });
@@ -301,7 +316,7 @@ describe('createSensitiveEventHandlers', () => {
       trail: failing,
       clock: h.clock,
     });
-    const result = await handler.handle(samples().MemberRemoved as never, {
+    const result = await handler.handle(samples().MemberRemoved, {
       logger: h.logger,
       attempt: 1,
     });

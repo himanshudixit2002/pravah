@@ -58,7 +58,9 @@ language sql immutable as $$
     select 1 from unnest(array[
       'invoice.', 'credit_note.', 'debit_note.', 'payment.', 'refund.', 'journal.', 'ledger.',
       'accounting_period.', 'bank.', 'subscription.', 'billing.', 'expense.', 'purchase.',
-      'vendor_bill.', 'wallet.', 'payout.', 'tax.', 'voucher.', 'coupon.'
+      'vendor_bill.', 'wallet.', 'payout.', 'tax.', 'voucher.', 'coupon.',
+      -- reward claims, draws and prizes decide who receives something of value
+      'claim.', 'draw.', 'prize.', 'reward.'
     ]) as prefix
     where starts_with(p_action, prefix)
   )
@@ -70,6 +72,10 @@ $$;
 
 -- Append-only: no updated_at/updated_by/version, because nothing ever changes a row. `occurred_at`
 -- is when the audited action happened (event time for handlers); `created_at` is the insert time.
+-- `occurred_at` is the keyset pagination key and is stored at millisecond precision: JavaScript
+-- clients round-trip timestamps as ms, so a cursor built from a row must compare equal to that row
+-- (several entries written in one transaction share `now()` and differ only in the microseconds
+-- a Date cannot carry). `app.audit_append` truncates; the check keeps direct writers honest.
 create table public.audit_entries (
   id uuid primary key default gen_random_uuid(),
   -- null for platform-level actions (admin console, retention jobs)
@@ -87,9 +93,10 @@ create table public.audit_entries (
   device text check (device is null or length(device) <= 500),
   correlation_id text not null check (length(correlation_id) between 1 and 200),
   event_id uuid,
-  occurred_at timestamptz not null default now(),
+  occurred_at timestamptz not null default date_trunc('milliseconds', now()),
   created_at timestamptz not null default now(),
-  check (actor_type <> 'user' or actor_id is not null)
+  check (actor_type <> 'user' or actor_id is not null),
+  check (occurred_at = date_trunc('milliseconds', occurred_at))
 );
 comment on table public.audit_entries is 'Append-only audit log. Insert through audit_record; updates and deletes raise AUDIT_ENTRIES_IMMUTABLE.';
 
@@ -132,7 +139,8 @@ create table public.impersonation_sessions (
   consent_reference text not null check (length(consent_reference) between 1 and 200),
   reason text not null check (length(reason) between 1 and 1000),
   status text not null default 'active' check (status in ('active', 'ended')),
-  started_at timestamptz not null default now(),
+  -- keyset key, millisecond precision for the same reason as audit_entries.occurred_at
+  started_at timestamptz not null default date_trunc('milliseconds', now()),
   expires_at timestamptz not null,
   ended_at timestamptz,
   ended_by uuid,
@@ -146,7 +154,8 @@ create table public.impersonation_sessions (
   check (expires_at > started_at),
   check ((status = 'ended') = (ended_at is not null)),
   check (ended_at is null or ended_at >= started_at),
-  check (admin_user_id <> target_user_id)
+  check (admin_user_id <> target_user_id),
+  check (started_at = date_trunc('milliseconds', started_at))
 );
 comment on table public.impersonation_sessions is 'Platform admin "view as" sessions. Written only by audit_start_impersonation / audit_end_impersonation.';
 create index impersonation_sessions_organization_started_idx on public.impersonation_sessions (organization_id, started_at desc, id desc);
@@ -195,7 +204,8 @@ begin
     coalesce(p_actor_type, case when p_actor_id is null then 'system' else 'user' end),
     p_action, p_subject_type, p_subject_id,
     p_before, p_after, app.audit_shallow_diff(p_before, p_after),
-    p_ip, p_device, coalesce(p_correlation_id, v_id::text), p_event_id, coalesce(p_occurred_at, now()))
+    p_ip, p_device, coalesce(p_correlation_id, v_id::text), p_event_id,
+    date_trunc('milliseconds', coalesce(p_occurred_at, now())))
   on conflict (event_id, action) where event_id is not null do nothing
   returning * into v_row;
   if v_row.id is null then
@@ -204,7 +214,9 @@ begin
   end if;
   return v_row;
 end $$;
-revoke all on function app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz) from public;
+-- Supabase grants EXECUTE on new functions to anon/authenticated/service_role through default
+-- privileges; `revoke ... from public` does not undo those per-role grants, so revoke them by name.
+revoke all on function app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz) from public, anon, authenticated;
 grant execute on function app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz) to service_role;
 
 -- -----------------------------------------------------------------------------
@@ -251,11 +263,15 @@ begin
   elsif not (app.is_member(p_organization_id) or app.is_platform_admin()) then
     raise exception 'FORBIDDEN: not a member of this organization';
   end if;
-  -- recording needs membership only, never audit.view: a cashier's actions are logged too
+  -- recording needs membership only, never audit.view: a cashier's actions are logged too.
+  -- The event id is ignored like the other overrides: (event_id, action) is unique platform-wide,
+  -- so a member who learned an event id could otherwise pre-record it and turn the real handler's
+  -- entry into a no-op that returns their row.
   return app.audit_append(
     p_organization_id, v_uid, 'user', p_action, p_subject_type, p_subject_id,
-    p_before, p_after, p_ip, p_device, p_correlation_id, p_event_id, null);
+    p_before, p_after, p_ip, p_device, p_correlation_id, null, null);
 end $$;
+revoke all on function public.audit_record(text, text, text, uuid, jsonb, jsonb, uuid, text, inet, text, text, uuid, timestamptz) from public, anon;
 grant execute on function public.audit_record(text, text, text, uuid, jsonb, jsonb, uuid, text, inet, text, text, uuid, timestamptz) to authenticated, service_role;
 
 -- Lists entries newest first with keyset pagination. Security invoker: RLS applies on top of the
@@ -313,15 +329,19 @@ begin
       and (p_correlation_id is null or e.correlation_id = p_correlation_id)
       and (p_from is null or e.occurred_at >= p_from)
       and (p_to is null or e.occurred_at < p_to)
+      -- exact comparison is safe: occurred_at is stored at the millisecond precision cursors carry
       and (p_cursor_occurred_at is null or p_cursor_id is null
            or (e.occurred_at, e.id) < (p_cursor_occurred_at, p_cursor_id))
     order by e.occurred_at desc, e.id desc
     limit least(greatest(coalesce(p_limit, 26), 1), 101);
 end $$;
+revoke all on function public.audit_list_entries(text, uuid, uuid, uuid, text, text, text, text, text, text, timestamptz, timestamptz, timestamptz, uuid, integer) from public, anon;
 grant execute on function public.audit_list_entries(text, uuid, uuid, uuid, text, text, text, text, text, text, timestamptz, timestamptz, timestamptz, uuid, integer) to authenticated, service_role;
 
 -- Retention: deletes entries older than their period and records the purge as a platform entry.
--- Floors mirror MIN_RETENTION_DAYS / MIN_FINANCIAL_RETENTION_DAYS in @pravah/audit.
+-- Floors mirror MIN_RETENTION_DAYS / MIN_FINANCIAL_RETENTION_DAYS in @pravah/audit. The purge is
+-- platform-wide, so it is for the scheduled job only: the grant below is the first line and the
+-- role check in the body the second, in case a grant ever leaks (Supabase default privileges).
 create or replace function public.audit_purge_expired(
   p_default_days integer default 1095,
   p_financial_days integer default 2555,
@@ -331,6 +351,9 @@ language plpgsql security definer set search_path = public as $$
 declare
   v_deleted integer := 0;
 begin
+  if auth.role() is distinct from 'service_role' then
+    raise exception 'FORBIDDEN: the retention purge runs with the service role only';
+  end if;
   if p_default_days is null or p_default_days < 365 or p_financial_days is null or p_financial_days < 2555 then
     raise exception 'AUDIT_RETENTION_BELOW_MINIMUM: default >= 365 days and financial >= 2555 days';
   end if;
@@ -358,7 +381,7 @@ begin
   end if;
   return v_deleted;
 end $$;
-revoke all on function public.audit_purge_expired(integer, integer, integer) from public;
+revoke all on function public.audit_purge_expired(integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.audit_purge_expired(integer, integer, integer) to service_role;
 
 -- Starts a "view as" session. Only a signed-in platform admin (never the service role) may do so,
@@ -376,6 +399,7 @@ create or replace function public.audit_start_impersonation(
 language plpgsql security definer set search_path = public as $$
 declare
   v_admin uuid := auth.uid();
+  v_started timestamptz := date_trunc('milliseconds', now());
   v_session public.impersonation_sessions;
 begin
   if auth.role() is distinct from 'authenticated' or v_admin is null then
@@ -410,7 +434,7 @@ begin
     started_at, expires_at, ip, device, created_by, updated_by)
   values (
     v_admin, p_organization_id, p_target_user_id, trim(p_consent_reference), trim(p_reason), 'active',
-    now(), now() + make_interval(mins => p_max_minutes), p_ip, p_device, v_admin, v_admin)
+    v_started, v_started + make_interval(mins => p_max_minutes), p_ip, p_device, v_admin, v_admin)
   returning * into v_session;
   perform app.audit_append(
     p_organization_id, v_admin, 'user', 'platform.impersonation.started', 'user', p_target_user_id::text,
@@ -422,6 +446,7 @@ begin
     p_ip, p_device, p_correlation_id, null, null);
   return v_session;
 end $$;
+revoke all on function public.audit_start_impersonation(uuid, uuid, text, text, integer, inet, text, text) from public, anon, service_role;
 grant execute on function public.audit_start_impersonation(uuid, uuid, text, text, integer, inet, text, text) to authenticated;
 
 -- Ends an active session early. Any platform admin may end any session; expiry needs no call.
@@ -460,6 +485,7 @@ begin
     null, null, p_correlation_id, null, null);
   return v_session;
 end $$;
+revoke all on function public.audit_end_impersonation(uuid, text) from public, anon, service_role;
 grant execute on function public.audit_end_impersonation(uuid, text) to authenticated;
 
 -- Lists sessions newest first. Platform admins see everything; organization members with
@@ -502,6 +528,7 @@ begin
     order by s.started_at desc, s.id desc
     limit least(greatest(coalesce(p_limit, 26), 1), 101);
 end $$;
+revoke all on function public.audit_list_impersonation_sessions(uuid, uuid, uuid, uuid, boolean, timestamptz, uuid, integer) from public, anon;
 grant execute on function public.audit_list_impersonation_sessions(uuid, uuid, uuid, uuid, boolean, timestamptz, uuid, integer) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { MAX_PAGE_SIZE } from '@pravah/kernel';
 import { z } from 'zod';
-import { DEVICE_MAX_LENGTH, IP_MAX_LENGTH } from '../domain/audit-entry';
+import { DEVICE_MAX_LENGTH } from '../domain/audit-entry';
 import {
   CONSENT_REFERENCE_MAX_LENGTH,
   IMPERSONATION_STATUSES,
@@ -9,6 +9,7 @@ import {
   impersonationState,
   type ImpersonationSession,
 } from '../domain/impersonation';
+import { IP_MAX_LENGTH } from '../domain/ip';
 
 export const ImpersonationStatusSchema = z.enum(IMPERSONATION_STATUSES);
 export const ImpersonationStateSchema = z.enum(['active', 'ended', 'expired']);

@@ -6,6 +6,7 @@ import {
   noopLogger,
 } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
+import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import { FakeAuditRpcClient } from './fake-audit-rpc-client';
 import {
@@ -186,18 +187,21 @@ describe('composition', () => {
     expect(page.ok && page.value.items).toEqual([]);
   });
 
-  it('createAuditModule accepts an rpc client or a supabase client', () => {
+  it('createAuditModule accepts an rpc client or a real supabase-js client', () => {
     const clock = new FixedClock();
     const rpc = new FakeAuditRpcClient({ clock, ids: new SequentialIdGenerator() });
     const viaRpc = createAuditModule({ rpc, clock });
     expect(viaRpc.handlers.length).toBe(10);
     expect(viaRpc.retention).toBe(viaRpc.trail);
-    const supabaseLike = {
-      rpc: (fn: string, args?: Readonly<Record<string, unknown>>) => rpc.rpc(fn, args),
-    };
-    const client = rpcClientFrom(supabaseLike as never);
-    const viaSupabase = createAuditModule({ supabase: supabaseLike as never });
+    // A real client type-checks against the adapters without casts; nothing is sent until awaited.
+    const real = createClient('http://127.0.0.1:54321', 'anon-key', {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const viaSupabase = createAuditModule({ supabase: real, purge: { purgeMaxBatches: 3 } });
     expect(viaSupabase.listAuditEntries).toBeDefined();
-    expect(typeof client.rpc).toBe('function');
+    expect(typeof rpcClientFrom(real).rpc).toBe('function');
+    expect(() => createAuditModule({ supabase: real, purge: { purgeBatchSize: 0 } })).toThrow(
+      RangeError,
+    );
   });
 });

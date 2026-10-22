@@ -49,6 +49,7 @@ const ListArgs = z.object({
 const PurgeArgs = z.object({
   p_default_days: z.number().int(),
   p_financial_days: z.number().int(),
+  p_limit: z.number().int().optional(),
 });
 
 const StartArgs = z.object({
@@ -80,19 +81,55 @@ function pgTimestamp(date: Date): string {
   return date.toISOString().replace('Z', '+00:00');
 }
 
-function olderFirst(a: { at: string; id: string }, b: { at: string; id: string }): number {
-  const byTime = Date.parse(b.at) - Date.parse(a.at);
+const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
+
+/** The whole second (epoch ms) and the fraction digits padded to microseconds. */
+function splitTimestamp(value: string): { readonly secondMs: number; readonly micros: string } {
+  const match = TIMESTAMP.exec(value);
+  const head = match?.[1];
+  const zone = match?.[3];
+  if (head === undefined || zone === undefined) throw new Error(`not a timestamp: ${value}`);
+  const fraction = match?.[2] ?? '';
+  return { secondMs: Date.parse(`${head}${zone}`), micros: fraction.padEnd(6, '0').slice(0, 6) };
+}
+
+/**
+ * Microseconds since the epoch: the precision Postgres stores and compares timestamptz at.
+ * `Date.parse` stops at milliseconds, which would make this fake more lenient than the database
+ * and hide cursors that lose rows sharing a timestamp.
+ */
+function pgMicros(value: string): bigint {
+  const { secondMs, micros } = splitTimestamp(value);
+  return BigInt(secondMs) * 1000n + BigInt(micros);
+}
+
+/** `date_trunc('milliseconds', value)`, rendered the way PostgREST renders it. */
+function truncateToMillis(value: string): string {
+  const { secondMs, micros } = splitTimestamp(value);
+  return pgTimestamp(new Date(secondMs + Number(micros.slice(0, 3))));
+}
+
+function byMicros(a: string, b: string): number {
+  const x = pgMicros(a);
+  const y = pgMicros(b);
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+/** `order by at desc, id desc`; uuids compare like their lowercase text. */
+function newestFirst(a: { at: string; id: string }, b: { at: string; id: string }): number {
+  const byTime = byMicros(b.at, a.at);
   if (byTime !== 0) return byTime;
   return a.id === b.id ? 0 : a.id < b.id ? 1 : -1;
 }
 
+/** `(at, id) < (cursorAt, cursorId)`, compared at full precision as Postgres does. */
 function beforeCursor(
   row: { at: string; id: string },
   cursorAt: string | null,
   cursorId: string | null,
 ): boolean {
   if (cursorAt === null || cursorId === null) return true;
-  const byTime = Date.parse(row.at) - Date.parse(cursorAt);
+  const byTime = byMicros(row.at, cursorAt);
   return byTime !== 0 ? byTime < 0 : row.id < cursorId;
 }
 
@@ -105,9 +142,11 @@ export interface FakeAuditRpcClientDeps {
 
 /**
  * In-process stand-in for the audit SQL functions, behaving as the service role sees them: argument
- * shapes are validated with the same strictness PostgREST applies, rows come back snake_cased, and
- * errors use the `CODE: message` convention. Lets the Supabase adapters run the contract suites
- * without a database; auth rules themselves are proven by pgTAP.
+ * shapes are validated with the same strictness PostgREST applies, rows come back snake_cased,
+ * errors use the `CODE: message` convention, and timestamps are stored and compared like
+ * Postgres does (microsecond comparisons, keyset keys truncated to milliseconds on write). Lets
+ * the Supabase adapters run the contract suites without a database; auth rules themselves are
+ * proven by pgTAP.
  */
 export class FakeAuditRpcClient implements RpcClient {
   readonly calls: { readonly fn: string; readonly args: Readonly<Record<string, unknown>> }[] = [];
@@ -157,6 +196,16 @@ export class FakeAuditRpcClient implements RpcClient {
     }
   }
 
+  /**
+   * Models another module's SQL function calling `app.audit_append` inside its own transaction.
+   * `occurred_at` is then that transaction's `now()`: it may carry microseconds and several rows
+   * share it. The real function truncates it to milliseconds like every other write.
+   */
+  appendFromSql(row: Omit<AuditEntryRow, 'id' | 'diff'>): AuditEntryRow {
+    return this.append(row);
+  }
+
+  /** `app.audit_append`: dedupe on (event_id, action), computed diff, millisecond keyset key. */
   private append(row: Omit<AuditEntryRow, 'id' | 'diff'>): AuditEntryRow {
     if (row.event_id !== null) {
       const existing = this.entries.find(
@@ -168,6 +217,7 @@ export class FakeAuditRpcClient implements RpcClient {
       ...row,
       id: this.deps.ids.next(),
       diff: computeShallowDiff(row.before, row.after),
+      occurred_at: truncateToMillis(row.occurred_at),
     };
     this.entries.push(stored);
     return stored;
@@ -206,12 +256,12 @@ export class FakeAuditRpcClient implements RpcClient {
       .filter((e) => a.p_subject_type === null || e.subject_type === a.p_subject_type)
       .filter((e) => a.p_subject_id === null || e.subject_id === a.p_subject_id)
       .filter((e) => a.p_correlation_id === null || e.correlation_id === a.p_correlation_id)
-      .filter((e) => a.p_from === null || Date.parse(e.occurred_at) >= Date.parse(a.p_from))
-      .filter((e) => a.p_to === null || Date.parse(e.occurred_at) < Date.parse(a.p_to))
+      .filter((e) => a.p_from === null || byMicros(e.occurred_at, a.p_from) >= 0)
+      .filter((e) => a.p_to === null || byMicros(e.occurred_at, a.p_to) < 0)
       .filter((e) =>
         beforeCursor({ at: e.occurred_at, id: e.id }, a.p_cursor_occurred_at, a.p_cursor_id),
       )
-      .sort((x, y) => olderFirst({ at: x.occurred_at, id: x.id }, { at: y.occurred_at, id: y.id }))
+      .sort((x, y) => newestFirst({ at: x.occurred_at, id: x.id }, { at: y.occurred_at, id: y.id }))
       .slice(0, a.p_limit);
   }
 
@@ -222,11 +272,19 @@ export class FakeAuditRpcClient implements RpcClient {
     ) {
       throw new SqlError('AUDIT_RETENTION_BELOW_MINIMUM: retention floors apply');
     }
+    const limit = a.p_limit ?? 10_000;
+    if (limit < 1 || limit > 100_000) {
+      throw new SqlError('VALIDATION_FAILED: limit must be between 1 and 100000');
+    }
     const now = this.deps.clock.now();
-    const expired = this.entries.filter((e) => {
-      const days = isFinancialAction(e.action) ? a.p_financial_days : a.p_default_days;
-      return Date.parse(e.occurred_at) < now.getTime() - days * DAY_MS;
-    });
+    // `occurred_at < now() - interval`, oldest first, at most `p_limit` rows per call
+    const expired = this.entries
+      .filter((e) => {
+        const days = isFinancialAction(e.action) ? a.p_financial_days : a.p_default_days;
+        return byMicros(e.occurred_at, pgTimestamp(new Date(now.getTime() - days * DAY_MS))) < 0;
+      })
+      .sort((x, y) => byMicros(x.occurred_at, y.occurred_at))
+      .slice(0, limit);
     for (const row of expired) this.entries.splice(this.entries.indexOf(row), 1);
     if (expired.length > 0) {
       this.append({
@@ -269,7 +327,8 @@ export class FakeAuditRpcClient implements RpcClient {
       consent_reference: a.p_consent_reference,
       reason: a.p_reason,
       status: 'active',
-      started_at: pgTimestamp(now),
+      // `date_trunc('milliseconds', now())`: the keyset key, like audit_entries.occurred_at
+      started_at: truncateToMillis(pgTimestamp(now)),
       expires_at: pgTimestamp(new Date(now.getTime() + a.p_max_minutes * 60_000)),
       ended_at: null,
       ended_by: null,
@@ -347,7 +406,7 @@ export class FakeAuditRpcClient implements RpcClient {
       .filter((s) =>
         beforeCursor({ at: s.started_at, id: s.id }, a.p_cursor_started_at, a.p_cursor_id),
       )
-      .sort((x, y) => olderFirst({ at: x.started_at, id: x.id }, { at: y.started_at, id: y.id }))
+      .sort((x, y) => newestFirst({ at: x.started_at, id: x.id }, { at: y.started_at, id: y.id }))
       .slice(0, a.p_limit);
   }
 }

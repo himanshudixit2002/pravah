@@ -88,15 +88,31 @@ describe('prepareImpersonationSession', () => {
       error: { code: 'AUDIT_INVALID_IMPERSONATION_DURATION' },
     });
   });
+
+  it('validates the ip like audit entries do, so a bad address never reaches the inet column', () => {
+    expect(prepareImpersonationSession({ ...command, ip: 'not-an-ip' }, now)).toMatchObject({
+      ok: false,
+      error: { code: 'AUDIT_INVALID_IP' },
+    });
+    expect(prepareImpersonationSession({ ...command, ip: '203.0.113.9:443' }, now)).toMatchObject({
+      ok: false,
+      error: { code: 'AUDIT_INVALID_IP' },
+    });
+    const mapped = prepareImpersonationSession({ ...command, ip: ' ::ffff:203.0.113.9 ' }, now);
+    expect(mapped.ok && mapped.value.ip).toBe('::ffff:203.0.113.9');
+    const blank = prepareImpersonationSession({ ...command, ip: '   ' }, now);
+    expect(blank.ok && blank.value.ip).toBeNull();
+  });
 });
 
-describe('impersonationState / endImpersonationSession', () => {
+function storedSession(): ImpersonationSession {
   const prepared = prepareImpersonationSession(command, now);
-  const session: ImpersonationSession = {
-    ...(prepared.ok ? prepared.value : (undefined as never)),
-    id: asId('00000000-0000-4000-8000-000000000001'),
-    version: 1,
-  };
+  if (!prepared.ok) throw new Error(`fixture: ${prepared.error.code}`);
+  return { ...prepared.value, id: asId('00000000-0000-4000-8000-000000000001'), version: 1 };
+}
+
+describe('impersonationState / endImpersonationSession', () => {
+  const session = storedSession();
 
   it('derives expiry from the clock', () => {
     expect(impersonationState(session, now)).toBe('active');

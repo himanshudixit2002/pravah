@@ -13,6 +13,7 @@ import {
   type NewImpersonationSession,
 } from '../../domain/impersonation';
 import { type AuditEntryQuery, type ImpersonationSessions } from '../../domain/ports';
+import { collectPages } from './collect-pages';
 
 export interface ImpersonationStoreUnderTest {
   readonly sessions: ImpersonationSessions;
@@ -130,6 +131,17 @@ export const impersonationSessionsContract: ContractSuite<ImpersonationStoreUnde
     expect(!ended.ok && ended.error.code).toBe('AUDIT_IMPERSONATION_NOT_ACTIVE');
     const active = await store.sessions.list({ activeOnly: true }, { limit: 5 });
     expect(active.ok && active.value.items.length).toBe(0);
+  });
+
+  it('pages through sessions started at the same instant without losing or repeating any', async () => {
+    const started: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const result = await store.sessions.start(prepared, admin);
+      if (!result.ok) throw new Error(result.error.code);
+      started.push(result.value.id);
+    }
+    const seen = await collectPages((page) => store.sessions.list({}, page), 1);
+    expect(seen.map((s) => s.id)).toEqual([...started].sort().reverse());
   });
 
   it('fails on unknown sessions and paginates newest first', async () => {

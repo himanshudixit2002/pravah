@@ -254,12 +254,20 @@ describe('ExportAuditCsvUseCase', () => {
 });
 
 describe('PurgeExpiredAuditEntriesUseCase', () => {
-  it('runs for the service context or a platform admin and applies the floors', async () => {
+  it('runs only in the service context and applies the floors', async () => {
     const old = new Date(clock.now().getTime() - 4000 * 86_400_000);
     await audit.trail.record({ ...sample, action: 'product.updated', occurredAt: old }, service);
     await audit.trail.record({ ...sample, occurredAt: old }, service);
-    const forbidden = await audit.purgeExpiredAuditEntries.execute({}, owner);
-    expect(!forbidden.ok && forbidden.error.code).toBe('FORBIDDEN');
+    // The purge is platform-wide, so no signed-in user runs it, platform admins included:
+    // `audit_purge_expired` is granted to the service role alone and checks the role inside.
+    for (const ctx of [owner, admin, { ...admin, organizationId: WELL_KNOWN.organizationA }]) {
+      const forbidden = await audit.purgeExpiredAuditEntries.execute({}, ctx);
+      expect(!forbidden.ok && forbidden.error.code).toBe('FORBIDDEN');
+    }
+    const anon = await audit.purgeExpiredAuditEntries.execute({}, anonymous);
+    expect(!anon.ok && anon.error.code).toBe('FORBIDDEN');
+    expect(audit.trail.entries.length).toBe(2);
+
     const tooShort = await audit.purgeExpiredAuditEntries.execute({ defaultDays: 10 }, service);
     expect(!tooShort.ok && tooShort.error.code).toBe('AUDIT_RETENTION_BELOW_MINIMUM');
     const invalid = await audit.purgeExpiredAuditEntries.execute({ defaultDays: -1 }, service);
@@ -269,7 +277,7 @@ describe('PurgeExpiredAuditEntriesUseCase', () => {
       ok: true,
       value: { deleted: 2, policy: { defaultDays: 1095, financialDays: 2555 } },
     });
-    const again = await audit.purgeExpiredAuditEntries.execute({ financialDays: 4000 }, admin);
+    const again = await audit.purgeExpiredAuditEntries.execute({ financialDays: 4000 }, service);
     expect(again.ok && again.value.deleted).toBe(0);
   });
 });

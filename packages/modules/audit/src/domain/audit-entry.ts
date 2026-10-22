@@ -12,6 +12,7 @@ import {
 import { parseAction, parseSubjectId, parseSubjectType } from './actions';
 import { computeShallowDiff, type ShallowDiff } from './diff';
 import { AuditErrors } from './errors';
+import { parseIp } from './ip';
 import { toJsonValue, type JsonValue } from './json';
 import { redactSensitive } from './redaction';
 
@@ -50,8 +51,9 @@ export interface AuditActorOverride {
 
 /**
  * What a use case hands to the trail. Organization, actor, correlation id and time come from the
- * `ActorContext`; the overrides below are honoured only in a service context (see
- * `isServiceContext`), which is how event handlers record on behalf of the real actor.
+ * `ActorContext`; `actor`, `occurredAt` and `eventId` are honoured only in a service context (see
+ * `isServiceContext`), which is how event handlers record on behalf of the real actor and
+ * deduplicate redeliveries. From a signed-in user they are ignored, as `audit_record` ignores them.
  */
 export interface AuditRecordInput {
   readonly action: string;
@@ -66,25 +68,7 @@ export interface AuditRecordInput {
   readonly occurredAt?: Date | undefined;
 }
 
-export const IP_MAX_LENGTH = 45;
 export const DEVICE_MAX_LENGTH = 500;
-
-const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-const IPV6 = /^[0-9a-f:]+$/i;
-
-export function isIpAddress(value: string): boolean {
-  if (value.length === 0 || value.length > IP_MAX_LENGTH) return false;
-  if (IPV4.test(value)) return true;
-  if (!IPV6.test(value) || !value.includes(':')) return false;
-  const doubleColons = value.split('::').length - 1;
-  if (doubleColons > 1) return false;
-  const groups = value.split(':').filter((g) => g.length > 0);
-  return (
-    groups.length <= 8 &&
-    groups.every((g) => g.length <= 4) &&
-    (doubleColons === 1 || groups.length === 8)
-  );
-}
 
 /**
  * A context with every permission and no actor belongs to a worker or an edge function running
@@ -94,13 +78,20 @@ export function isServiceContext(ctx: ActorContext): boolean {
   return ctx.permissions === '*' && ctx.actorId === null;
 }
 
-interface ResolvedActor {
+/** Who acted, when, and which event (if any) the entry belongs to. */
+interface Provenance {
   readonly actorId: UserId | null;
   readonly actorType: ActorType;
   readonly occurredAt: Date;
+  readonly eventId: string | null;
 }
 
-function resolveActor(input: AuditRecordInput, ctx: ActorContext): Result<ResolvedActor> {
+function parseEventId(raw: string | null | undefined): Result<string | null> {
+  if (raw === null || raw === undefined) return ok(null);
+  return isUuid(raw) ? ok(raw) : err(CommonErrors.ValidationFailed({ field: 'eventId' }));
+}
+
+function resolveProvenance(input: AuditRecordInput, ctx: ActorContext): Result<Provenance> {
   const now = ctx.clock.now();
   if (isServiceContext(ctx)) {
     const actorId = input.actor?.id ?? null;
@@ -110,31 +101,29 @@ function resolveActor(input: AuditRecordInput, ctx: ActorContext): Result<Resolv
         CommonErrors.ValidationFailed({ field: 'actor', reason: 'user actors need an id' }),
       );
     }
-    return ok({ actorId, actorType, occurredAt: new Date((input.occurredAt ?? now).getTime()) });
+    const eventId = parseEventId(input.eventId);
+    if (!eventId.ok) return eventId;
+    return ok({
+      actorId,
+      actorType,
+      occurredAt: new Date((input.occurredAt ?? now).getTime()),
+      eventId: eventId.value,
+    });
   }
   if (ctx.actorId === null) return err(CommonErrors.Unauthenticated());
   if (ctx.organizationId === null && !ctx.isPlatformAdmin) {
     return err(AuditErrors.PlatformActionRequiresAdmin());
   }
-  return ok({ actorId: ctx.actorId, actorType: 'user', occurredAt: now });
-}
-
-function parseIp(raw: string | null | undefined): Result<string | null> {
-  if (raw === null || raw === undefined) return ok(null);
-  const ip = raw.trim();
-  if (ip.length === 0) return ok(null);
-  return isIpAddress(ip) ? ok(ip) : err(AuditErrors.InvalidIpAddress({ ip: raw }));
+  // A signed-in user is the actor, now, and never owns an event: `(eventId, action)` is unique
+  // platform-wide, so a member who learned an event id could otherwise pre-record it and turn the
+  // real handler's entry into a no-op that returns their row.
+  return ok({ actorId: ctx.actorId, actorType: 'user', occurredAt: now, eventId: null });
 }
 
 function parseDevice(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
   const device = raw.trim();
   return device.length === 0 ? null : device.slice(0, DEVICE_MAX_LENGTH);
-}
-
-function parseEventId(raw: string | null | undefined): Result<string | null> {
-  if (raw === null || raw === undefined) return ok(null);
-  return isUuid(raw) ? ok(raw) : err(CommonErrors.ValidationFailed({ field: 'eventId' }));
 }
 
 /**
@@ -151,23 +140,21 @@ export function prepareAuditEntry(
   if (!subjectType.ok) return subjectType;
   const subjectId = parseSubjectId(input.subjectId);
   if (!subjectId.ok) return subjectId;
-  const actor = resolveActor(input, ctx);
-  if (!actor.ok) return actor;
+  const provenance = resolveProvenance(input, ctx);
+  if (!provenance.ok) return provenance;
   const beforeJson = toJsonValue(input.before);
   if (!beforeJson.ok) return beforeJson;
   const afterJson = toJsonValue(input.after);
   if (!afterJson.ok) return afterJson;
   const ip = parseIp(input.ip);
   if (!ip.ok) return ip;
-  const eventId = parseEventId(input.eventId);
-  if (!eventId.ok) return eventId;
 
   const before = redactSensitive(beforeJson.value);
   const after = redactSensitive(afterJson.value);
   return ok({
     organizationId: ctx.organizationId,
-    actorId: actor.value.actorId,
-    actorType: actor.value.actorType,
+    actorId: provenance.value.actorId,
+    actorType: provenance.value.actorType,
     action: action.value,
     subjectType: subjectType.value,
     subjectId: subjectId.value,
@@ -177,7 +164,7 @@ export function prepareAuditEntry(
     ip: ip.value,
     device: parseDevice(input.device),
     correlationId: ctx.correlationId,
-    eventId: eventId.value,
-    occurredAt: actor.value.occurredAt,
+    eventId: provenance.value.eventId,
+    occurredAt: provenance.value.occurredAt,
   });
 }

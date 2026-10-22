@@ -16,8 +16,8 @@ Out of scope: the UI, alerting on suspicious entries, long-term cold storage of 
 
 | Entity | Key fields | Invariants |
 | --- | --- | --- |
-| `AuditEntry` | `id`, `organizationId` (null = platform), `actorId`, `actorType` `user\|service\|system`, `action`, `subjectType`, `subjectId`, `before`, `after`, `diff`, `ip`, `device`, `correlationId`, `eventId`, `occurredAt` | Immutable once written. `action` matches `^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$` ("subject.verb"), `subjectType` matches `^[a-z][a-z0-9_]*$`. A `user` actor always has an id. `before`/`after` are stored **redacted**; `diff` is computed from the redacted values. `(eventId, action)` is unique, so a redelivered event is a no-op. |
-| `ImpersonationSession` | `id`, `adminUserId`, `organizationId`, `targetUserId`, `consentReference`, `reason`, `status` `active\|ended`, `startedAt`, `expiresAt`, `endedAt`, `endedBy`, `version` | Admin ≠ target; consent reference 1..200 chars; reason 1..1000; 1..240 minutes; `ended ⇔ endedAt not null`. `expired` is derived from `expiresAt`, never stored. The target must be an active member of the organization. |
+| `AuditEntry` | `id`, `organizationId` (null = platform), `actorId`, `actorType` `user\|service\|system`, `action`, `subjectType`, `subjectId`, `before`, `after`, `diff`, `ip`, `device`, `correlationId`, `eventId`, `occurredAt` | Immutable once written. `action` matches `^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$` ("subject.verb"), `subjectType` matches `^[a-z][a-z0-9_]*$`. A `user` actor always has an id. `before`/`after` are stored **redacted**; `diff` is computed from the redacted values. `(eventId, action)` is unique, so a redelivered event is a no-op; only the service role sets `eventId`. `occurredAt` is stored at millisecond precision (the keyset key, see below). `ip` is an IPv4 or IPv6 host address (IPv4-mapped IPv6 included). |
+| `ImpersonationSession` | `id`, `adminUserId`, `organizationId`, `targetUserId`, `consentReference`, `reason`, `status` `active\|ended`, `startedAt`, `expiresAt`, `endedAt`, `endedBy`, `version` | Admin ≠ target; consent reference 1..200 chars; reason 1..1000; 1..240 minutes; `ended ⇔ endedAt not null`. `expired` is derived from `expiresAt`, never stored. The target must be an active member of the organization. `startedAt` is stored at millisecond precision; `ip` is validated like an entry's. |
 | `RetentionPolicy` (value) | `defaultDays`, `financialDays` | `defaultDays ≥ 365`, `financialDays ≥ 2555`; defaults 1095 / 2555. |
 
 ### Redaction (`redactSensitive`)
@@ -27,11 +27,12 @@ Keys are split on camelCase / snake_case / kebab-case boundaries and matched as 
 | Tokens | Rule | Example |
 | --- | --- | --- |
 | password, passwd, token, secret, otp, pin, cvv, authorization, credential | full mask | `[REDACTED]` |
-| pan, gstin, aadhaar | keep last 4 | `***********F1ZV` |
+| `key` right after api, private, access, secret, signing or encryption (`apiKey`, `private_key`, `access_key_id`), and one-word `apikey`, `privatekey`, `accesskey`, `secretkey` | full mask | `[REDACTED]` |
+| pan, gstin, aadhaar; `gst` followed by number, no, num or id (`gstNumber`, `gst_no`) | keep last 4 | `***********F1ZV` |
 | phone, mobile, whatsapp | keep last 2 | `***********10` |
 | email | first letter + domain | `t***@example.com` |
 
-Arrays under a sensitive key keep their shape; objects under one become `[REDACTED]`.
+Arrays under a sensitive key keep their shape; objects under one become `[REDACTED]`. A plain `key` (`primaryKey`, `cacheKey`, `publicKey`) and `gst` alone (an amount) are not masked, and `pin` followed by `code` (`pinCode`, `pin_code`, `serviceablePinCodes`) is an Indian postal code, not a PIN, so it is kept; `pin` anywhere else is masked.
 
 ### Shallow diff (`computeShallowDiff` ≡ `app.audit_shallow_diff`)
 
@@ -39,12 +40,12 @@ Top-level fields whose value changed, each as `{ before, after }`; nested values
 
 ### Actor resolution (`prepareAuditEntry`)
 
-| Caller | Actor | `occurredAt` | Organization |
-| --- | --- | --- | --- |
-| Signed-in user (`ctx.actorId` set) | always `ctx.actorId`, type `user`; overrides in the input are ignored | `clock.now()` | `ctx.organizationId`; `null` only for platform admins |
-| Service context (`permissions === '*'` and no actor: workers, edge functions with the service key) | `input.actor` (`{ id, type }`) or `service` | `input.occurredAt` or now | `ctx.organizationId` (may be null) |
+| Caller | Actor | `occurredAt` | `eventId` | Organization |
+| --- | --- | --- | --- | --- |
+| Signed-in user (`ctx.actorId` set) | always `ctx.actorId`, type `user`; overrides in the input are ignored | `clock.now()` | always `null` (ignored, not validated) | `ctx.organizationId`; `null` only for platform admins |
+| Service context (`permissions === '*'` and no actor: workers, edge functions with the service key) | `input.actor` (`{ id, type }`) or `service` | `input.occurredAt` or now | `input.eventId` (must be a UUID) | `ctx.organizationId` (may be null) |
 
-`audit_record` applies the same rule server-side from the JWT role, so a user client cannot forge an actor even by calling the RPC directly.
+`audit_record` applies the same rule server-side from the JWT role, so a user client cannot forge an actor, a time or an event id even by calling the RPC directly. The event id matters because `(event_id, action)` is unique platform-wide: a member who learned an event id could otherwise record it first in their own organization and turn the real handler's entry into a no-op that returns their row.
 
 ## Ports
 
@@ -67,7 +68,7 @@ interface ImpersonationSessions {
 }
 ```
 
-Adapters: `InMemoryAuditTrail` (implements all three audit ports), `InMemoryImpersonationSessions`, `SupabaseAuditTrail` (record + purge), `SupabaseAuditEntryQuery`, `SupabaseImpersonationSessions`. Every Supabase adapter talks to the database only through `rpc`, so `FakeAuditRpcClient` (an in-process stand-in for the SQL functions) lets them pass the same contract suites (`auditTrailContract`, `impersonationSessionsContract`) as the in-memory adapters.
+Adapters: `InMemoryAuditTrail` (implements all three audit ports), `InMemoryImpersonationSessions`, `SupabaseAuditTrail` (record + batched purge), `SupabaseAuditEntryQuery`, `SupabaseImpersonationSessions`. Every Supabase adapter talks to the database only through `rpc`, so `FakeAuditRpcClient` (an in-process stand-in for the SQL functions) lets them pass the same contract suites (`auditTrailContract`, `impersonationSessionsContract`) as the in-memory adapters. The fake stores and compares timestamps the way Postgres does (microsecond comparisons, keyset keys truncated to milliseconds on write) and can append rows the way another module's SQL function would (`appendFromSql`, with `now()` microseconds), so the cursor round trip between TypeScript and SQL is tested, not assumed.
 
 How another module records:
 
@@ -79,7 +80,7 @@ await audit.trail.record(
 );
 ```
 
-Composition: `createAuditModule({ supabase | rpc, clock })` for production, `createInMemoryAudit()` for tests and demos (deterministic clock and ids), `assembleAuditModule(adapters)` for anything else.
+Composition: `createAuditModule({ supabase | rpc, clock, purge })` for production (`purge` tunes the batching below), `createInMemoryAudit()` for tests and demos (deterministic clock and ids), `assembleAuditModule(adapters)` for anything else.
 
 ## Use cases and queries
 
@@ -90,7 +91,7 @@ Composition: `createAuditModule({ supabase | rpc, clock })` for production, `cre
 | `GetAuditEntryQuery` | same | One entry within the caller's scope. |
 | `ListPlatformAuditQuery` | platform admin | Scope `platform` (default: entries with no organization), `all`, or one `organizationId`. |
 | `ExportAuditCsvUseCase` | `audit.view` or platform admin | Streams pages into a `CsvBuilder` (RFC 4180, formula-neutralised cells), up to `maxRows` (default 10k, max 100k, `truncated` flag), then records `audit.exported`. |
-| `PurgeExpiredAuditEntriesUseCase` | service context or platform admin | Validates the policy against the floors and calls `AuditRetention.purgeExpired`. |
+| `PurgeExpiredAuditEntriesUseCase` | service context only (the scheduled job); platform admins are refused like everyone else, matching the SQL grant | Validates the policy against the floors and calls `AuditRetention.purgeExpired`. |
 | `StartImpersonationSessionUseCase` | platform admin | Consent reference, reason, 1..240 minutes; session + `platform.impersonation.started` entry in the target organization. |
 | `EndImpersonationSessionUseCase` | platform admin | Active sessions only; `platform.impersonation.ended` entry. |
 | `GetImpersonationSessionQuery`, `ListImpersonationSessionsQuery` | platform admin, or `audit.view` for sessions that targeted the caller's organization | Members are pinned to their own organization whatever they ask for. |
@@ -137,7 +138,11 @@ A module may also call `trail.record` directly from its use case for actions tha
 
 ### `audit_entries`
 
-Columns as in the entity, plus `created_at` (insert time; `occurred_at` is the action time). No `updated_*`/`version`: rows never change. `organization_id` references `organizations` (no cascade: the log outlives nothing by accident); `actor_id` has no FK so deleted accounts keep their history.
+Columns as in the entity, plus `created_at` (insert time; `occurred_at` is the action time). `organization_id` references `organizations` (no cascade: the log outlives nothing by accident); `actor_id` has no FK so deleted accounts keep their history.
+
+**Deliberate deviation from the common brief (item 7, standard columns and `app.add_standard_triggers`)**: `audit_entries` has only `created_at`. There is no `updated_at`/`updated_by`/`version` because rows never change, no `created_by` because `actor_id` already records who wrote the row (and must outlive the account), and no standard triggers because the only trigger it may carry is the immutability one. `impersonation_sessions` is editable and has the standard columns and triggers.
+
+`occurred_at` defaults to `date_trunc('milliseconds', now())`, `app.audit_append` truncates whatever it is given, and a check constraint (`occurred_at = date_trunc('milliseconds', occurred_at)`) rejects any other writer. See "Keyset pagination" for why.
 
 Indexes: `(organization_id, occurred_at desc, id desc)` keyset listing; `(organization_id, action, occurred_at desc)`; `(subject_type, subject_id, occurred_at desc)`; `(actor_id, occurred_at desc) where actor_id is not null`; `(occurred_at desc, id desc) where organization_id is null` platform scope; `(correlation_id)`; `(occurred_at)` purge; unique `(event_id, action) where event_id is not null`.
 
@@ -147,7 +152,7 @@ RLS: `select` for `authenticated` when `app.is_platform_admin()` or (`organizati
 
 ### `impersonation_sessions`
 
-Standard columns (`version`, `created_*`, `updated_*`, standard triggers). FKs to `auth.users` (admin, target) and `organizations`. Checks: `expires_at > started_at`, `(status = 'ended') = (ended_at is not null)`, `admin_user_id <> target_user_id`.
+Standard columns (`version`, `created_*`, `updated_*`, standard triggers). FKs to `auth.users` (admin, target) and `organizations`. Checks: `expires_at > started_at`, `(status = 'ended') = (ended_at is not null)`, `admin_user_id <> target_user_id`, `started_at` at millisecond precision (it is this table's keyset key).
 
 Indexes: `(organization_id, started_at desc, id desc)`, `(admin_user_id, started_at desc)`, `(target_user_id, started_at desc)`, `(expires_at) where status = 'active'`.
 
@@ -159,14 +164,20 @@ RLS: `select` for `authenticated` when platform admin or `app.has_permission(org
 | --- | --- | --- | --- |
 | `app.audit_shallow_diff(before, after)` | immutable helper | - | mirrors `computeShallowDiff` |
 | `app.audit_is_financial_action(action)` | immutable helper | - | mirrors `FINANCIAL_ACTION_PREFIXES` |
-| `app.audit_append(...)` | definer, `service_role` | other modules' SQL functions | no auth checks; dedupes on `(event_id, action)`; computes the diff |
-| `audit_record(...)` | definer, `authenticated` + `service_role` | everyone | JWT role `service_role` → trusted actor/time; `authenticated` → actor = `auth.uid()`, must be a member (or platform admin; platform-level needs admin); anything else → `UNAUTHENTICATED` |
+| `app.audit_append(...)` | definer, `service_role` | other modules' SQL functions | no auth checks; dedupes on `(event_id, action)`; computes the diff; truncates `occurred_at` to milliseconds |
+| `audit_record(...)` | definer, `authenticated` + `service_role` | everyone | JWT role `service_role` → trusted actor/time/event id; `authenticated` → actor = `auth.uid()`, time = now, event id ignored, must be a member (or platform admin; platform-level needs admin); anything else → `UNAUTHENTICATED` |
 | `audit_list_entries(...)` | invoker (RLS applies), stable | `authenticated` + `service_role` | explicit checks raise `FORBIDDEN` / `VALIDATION_FAILED`; keyset `(occurred_at, id) < (cursor)`; limit ≤ 101 |
-| `audit_purge_expired(default_days, financial_days, limit)` | definer, `service_role` only | scheduled job | floors 365 / 2555; deletes by age with `for update skip locked`; records `platform.audit.purged` |
+| `audit_purge_expired(default_days, financial_days, limit)` | definer, `service_role` only | scheduled job | refuses any JWT role but `service_role` inside the body as well (`FORBIDDEN`); floors 365 / 2555; deletes at most `limit` (default 10 000, max 100 000) rows, oldest first, with `for update skip locked`; records `platform.audit.purged` |
 | `audit_start_impersonation(...)`, `audit_end_impersonation(...)` | definer, `authenticated` | platform admins (never the service role) | session + audit entry in one transaction |
 | `audit_list_impersonation_sessions(...)` | invoker (RLS applies), stable | `authenticated` + `service_role` | admins: all; members: own organization with `audit.view` |
 
+**Grants.** Postgres grants `execute` on a new function to PUBLIC, and Supabase's default privileges add explicit grants to `anon`, `authenticated` and `service_role`; `revoke ... from public` removes only the first. Every function here therefore revokes by name and grants back only what the "Who" column says: `anon` executes nothing; `audit_purge_expired` and `app.audit_append` belong to `service_role` alone; the impersonation writers to `authenticated` alone. pgTAP checks the whole matrix, and the purge's in-function role check covers a grant that leaks anyway.
+
 Errors follow the `'CODE: message'` convention; `mapRpcError` turns them into `AuditErrors.*` / `CommonErrors.*`, SQLSTATE `42501` into `FORBIDDEN`, and anything else into `UNEXPECTED` with the raw failure in `details`.
+
+### Keyset pagination
+
+Lists are ordered by `(occurred_at desc, id desc)` (`started_at` for sessions) and the opaque cursor carries the last row's timestamp and id. The adapters build that cursor from the row's JavaScript `Date`, which holds milliseconds, while `timestamptz` holds microseconds. Rows written in one transaction share `now()` (another module's SQL function appending several entries, a session and its start entry), so with microsecond storage every row tied with the cursor row would compare greater than the truncated cursor and be skipped by the next page and by the CSV export. Both keyset columns are therefore stored at millisecond precision, which a `Date` represents exactly; the id breaks ties. The contract suites page through ties on both adapters, the fake compares at microsecond precision like Postgres, and pgTAP pages a tie with a millisecond cursor.
 
 ## Events
 
@@ -190,7 +201,9 @@ The full payload is stored as `after` (redacted), `occurredAt` is the event time
 
 ## Retention
 
-`audit_purge_expired` is meant to run nightly from the scheduled-jobs edge function with the service key (`PurgeExpiredAuditEntriesUseCase` in a service context). Financial actions are recognised by prefix (`invoice.`, `credit_note.`, `debit_note.`, `payment.`, `refund.`, `journal.`, `ledger.`, `accounting_period.`, `bank.`, `subscription.`, `billing.`, `expense.`, `purchase.`, `vendor_bill.`, `wallet.`, `payout.`, `tax.`, `voucher.`, `coupon.`) and keep seven years; everything else three. Operators may lengthen either period per environment, never shorten below the floors.
+`audit_purge_expired` runs nightly from the scheduled-jobs edge function with the service key (pg_cron → pg_net → edge function, `PurgeExpiredAuditEntriesUseCase` in a service context); it is platform-wide, so nobody else may run it. Financial actions are recognised by prefix (`invoice.`, `credit_note.`, `debit_note.`, `payment.`, `refund.`, `journal.`, `ledger.`, `accounting_period.`, `bank.`, `subscription.`, `billing.`, `expense.`, `purchase.`, `vendor_bill.`, `wallet.`, `payout.`, `tax.`, `voucher.`, `coupon.`, and for rewards `claim.`, `draw.`, `prize.`, `reward.`, because claims, draws and prizes decide who receives something of value, prizes post to accounting and draw records are kept for regulators) and keep seven years; everything else three. Operators may lengthen either period per environment, never shorten below the floors.
+
+`SupabaseAuditTrail.purgeExpired` calls the function in batches of `DEFAULT_PURGE_BATCH_SIZE` (10 000) rows and keeps calling while a batch comes back full, up to `DEFAULT_PURGE_MAX_BATCHES` (10) calls per run; both are configurable through `createAuditModule({ purge })`. Each batch is its own short transaction and records its own `platform.audit.purged` entry. A backlog larger than one run's bound is finished by the following runs, and a failure part-way returns the error while the batches already committed stay deleted and audited. The in-memory adapter purges in one go.
 
 ## Extension points
 
@@ -208,4 +221,5 @@ None. Nothing in the audit scope is marked "designed now, built later".
 
 - Redaction is key-based; a secret stored under an unrelated key name (`notes: 'password is x'`) is not masked. Callers should pass snapshots, not free text.
 - The retention purge reads `now()` from the database; the in-memory adapter uses its injected clock so tests stay deterministic.
-- `packages/modules/audit/eslint.config.js` carries a module-level override of the domain import rule because the shared config's gitignore-style negations reject every import; see `packages/modules/audit/NEEDS.md`.
+- Timestamps in the log have millisecond precision (see "Keyset pagination"); `created_at` keeps the database's full precision.
+- IP addresses are single hosts: IPv4, IPv6 and IPv4-mapped IPv6 (`::ffff:203.0.113.9`). Ports, zone ids and prefix lengths are rejected with `AUDIT_INVALID_IP`.

@@ -5,7 +5,8 @@ import {
   SUBJECT_ID_MAX_LENGTH,
   SUBJECT_TYPE_PATTERN,
 } from '../domain/actions';
-import { DEVICE_MAX_LENGTH, IP_MAX_LENGTH } from '../domain/audit-entry';
+import { DEVICE_MAX_LENGTH } from '../domain/audit-entry';
+import { IP_MAX_LENGTH } from '../domain/ip';
 import { JsonValueSchema } from './json';
 
 /**
