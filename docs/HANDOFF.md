@@ -42,7 +42,7 @@ Monorepo layout:
 6. Do not add, remove or upgrade dependencies. Everything you need is installed. TypeScript stays at 5.9.3 (ADR-0002). If something is genuinely missing, write it under "Blocked" in `docs/PROGRESS.md` and move to the next item that does not need it.
 7. Do not rewrite finished modules. Change one only to fix a real bug that blocks you, add a test for that bug, and say so in the commit message.
 8. The installed library versions are newer than your training data (Next 16, React 19.3, Expo SDK 58, React Native 0.88, Zod 4, Vitest 5, ESLint 10, Tailwind 4 on web, NativeWind 4 with Tailwind 3.4 on mobile). Before you call any library API, open its type definitions under `node_modules` and check the real signature.
-9. Never run destructive git commands (`git reset --hard`, `git checkout -- .`, `git clean`, `git push --force`). Never commit `.env.local` files.
+9. Never run destructive git commands (`git reset --hard`, `git checkout -- .`, `git clean`, `git push --force`). The one exception: `git restore <file>` on a single file to discard an interrupted, uncommitted edit that `docs/PROGRESS.md` tells you to finish or revert. Never commit `.env.local` files.
 
 ## 3. Environment
 
@@ -55,7 +55,7 @@ pnpm install
 pnpm db:start
 ```
 
-`pnpm db:start` prints the local keys; `apps/web/.env.local` and `apps/mobile/.env.local` already contain them. The local database runs in the Docker container `supabase_db_pravah`.
+If `pnpm db:start` fails with "container is not ready", wait half a minute and run it again: the database was still starting. `docker ps` should list the `supabase_*_pravah` containers as healthy. `pnpm db:start` prints the local keys; `apps/web/.env.local` and `apps/mobile/.env.local` already contain them. The local database runs in the Docker container `supabase_db_pravah`.
 
 ## 4. Step 1: find out the real state
 
@@ -196,6 +196,7 @@ Answer every question honestly. Fix anything that fails, then rerun the checks.
 - **NativeWind**: mobile uses Tailwind 3.4 classes; values outside the token scale need arbitrary values such as `h-[52px]`.
 - **Slow commands**: `next build`, Playwright and Expo export take minutes. Give them long timeouts instead of assuming they hung.
 - **Database not running**: if a database test fails to connect, run `colima start` and `pnpm db:start`.
+- **Phone OTP sign-in**: Supabase prints "no SMS provider is enabled. Disabling phone login" when no SMS provider is configured, even though `supabase/config.toml` lists fixed test codes under `[auth.sms.test_otp]`. Before the sign-in and seed items, enable a provider in `supabase/config.toml` (for example `[auth.sms.twilio]` with `enabled = true` and placeholder credentials read from env), restart with `pnpm db:stop && pnpm db:start`, and confirm the warning is gone and the test numbers sign in with code 123456.
 
 ## 10. When you are stuck
 
