@@ -1,7 +1,7 @@
 import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
 import { ledgerEntryFromVendorBillRecorded } from '../../domain/ledger-from-events';
-import { HANDLER_PREFIX, type HandlerDeps } from './support';
+import { HANDLER_PREFIX, requireLedgerCurrency, type HandlerDeps } from './support';
 
 /** Vendor bills are the input-tax side: ITC, or reverse-charge liability plus ITC. */
 export function createVendorBillRecordedHandler(deps: HandlerDeps) {
@@ -10,6 +10,8 @@ export function createVendorBillRecordedHandler(deps: HandlerDeps) {
     event: 'VendorBillRecorded',
     async handle(event) {
       const p = event.payload;
+      const currency = requireLedgerCurrency(p.total.currency, p.billId);
+      if (!currency.ok) return currency;
       const organizationId = asId<'OrganizationId'>(p.organizationId);
       const gstin = await deps.gstins.vendorGstin(organizationId, p.vendorId);
       if (!gstin.ok) return gstin;

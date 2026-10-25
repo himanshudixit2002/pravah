@@ -40,6 +40,7 @@ describe('RequestUploadUseCase', () => {
       ownerType: 'organization',
       ownerId: WELL_KNOWN.organizationA,
       sizeBytes: 2048,
+      fileName: 'chai.png',
       createdBy: WELL_KNOWN.ownerA,
       createdAt: bed.harness.clock.now(),
     });
@@ -195,6 +196,78 @@ describe('RequestUploadUseCase', () => {
     expect(big.ok).toBe(true);
   });
 
+  it('writes the pending row before asking storage for the upload URL', async () => {
+    const bed = createFilesTestBed();
+    const rowsWhenSigning: string[][] = [];
+    const useCase = new RequestUploadUseCase({
+      ...bed.files.deps,
+      storage: withStorageOverrides(bed.files.storage, {
+        createUploadUrl: (bucket, path, contentType, maxBytes) => {
+          // What the storage insert policy checks: a pending intent already names this path.
+          rowsWhenSigning.push(
+            bed.files.repository
+              .all()
+              .filter((r) => r.status === 'pending' && r.bucket === bucket)
+              .map((r) => r.path),
+          );
+          return bed.files.storage.createUploadUrl(bucket, path, contentType, maxBytes);
+        },
+      }),
+    });
+    const result = unwrapOrThrow(
+      await useCase.execute(
+        { purpose: 'logo', contentType: 'image/png', sizeBytes: 1 },
+        bed.ownerA,
+      ),
+    );
+    expect(rowsWhenSigning).toEqual([[result.path]]);
+  });
+
+  it('withdraws an intent whose URL could not be minted, releasing its quota at once', async () => {
+    const bed = createFilesTestBed({ quota: createStorageQuotaPolicy({ defaultBytes: 100 }) });
+    const storageDown = new RequestUploadUseCase({
+      ...bed.files.deps,
+      storage: withStorageOverrides(bed.files.storage, {
+        createUploadUrl: () => Promise.resolve(err(FileErrors.StorageFailure())),
+      }),
+    });
+    const input = { purpose: 'logo' as const, contentType: 'image/png', sizeBytes: 100 };
+    const failed = await storageDown.execute(input, bed.ownerA);
+    expect(!failed.ok && failed.error.code).toBe('FILE_STORAGE_FAILURE');
+    expect(bed.files.repository.all()).toMatchObject([
+      { status: 'deleted', deletedAt: bed.harness.clock.now(), updatedBy: WELL_KNOWN.ownerA },
+    ]);
+    // The full quota is available again for the retry.
+    expect((await bed.files.requestUpload.execute(input, bed.ownerA)).ok).toBe(true);
+    expect(
+      bed.harness.logger.records.some((r) => r.message === 'files.upload_intent_orphaned'),
+    ).toBe(false);
+  });
+
+  it('leaves an intent it cannot withdraw to the stale-intent sweep, and says so', async () => {
+    const bed = createFilesTestBed();
+    const useCase = new RequestUploadUseCase({
+      ...bed.files.deps,
+      storage: withStorageOverrides(bed.files.storage, {
+        createUploadUrl: () => Promise.resolve(err(FileErrors.StorageFailure())),
+      }),
+      repository: withRepositoryOverrides(bed.files.repository, {
+        save: () => Promise.resolve(err(CommonErrors.Unexpected({ reason: 'db down' }))),
+      }),
+    });
+    const failed = await useCase.execute(
+      { purpose: 'logo', contentType: 'image/png', sizeBytes: 1 },
+      bed.ownerA,
+    );
+    expect(!failed.ok && failed.error.code).toBe('FILE_STORAGE_FAILURE');
+    expect(bed.files.repository.all()[0]?.status).toBe('pending');
+    const warning = bed.harness.logger.records.find(
+      (r) => r.message === 'files.upload_intent_orphaned',
+    );
+    expect(warning?.level).toBe('warn');
+    expect(warning?.fields).toMatchObject({ code: 'UNEXPECTED' });
+  });
+
   it('propagates storage and repository failures', async () => {
     const bed = createFilesTestBed();
     const input = { purpose: 'logo' as const, contentType: 'image/png', sizeBytes: 1 };
@@ -212,6 +285,19 @@ describe('RequestUploadUseCase', () => {
     });
     const noUrl = await storageDown.execute(input, bed.ownerA);
     expect(!noUrl.ok && noUrl.error.code).toBe('FILE_STORAGE_FAILURE');
+    const insertDown = new RequestUploadUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        insert: () => Promise.resolve(err(CommonErrors.Forbidden())),
+      }),
+      storage: withStorageOverrides(bed.files.storage, {
+        createUploadUrl: () => {
+          throw new Error('no URL may be minted for a refused intent');
+        },
+      }),
+    });
+    const refused = await insertDown.execute(input, bed.ownerA);
+    expect(!refused.ok && refused.error.code).toBe('FORBIDDEN');
     const quotaDown = new RequestUploadUseCase({
       ...bed.files.deps,
       repository: withRepositoryOverrides(bed.files.repository, {

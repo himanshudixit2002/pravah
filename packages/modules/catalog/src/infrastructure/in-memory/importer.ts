@@ -171,7 +171,14 @@ export class InMemoryImporter {
         trackInventory: v.trackInventory,
         reorderLevel: v.reorderLevel,
       }));
-    const incoming = group.variants.map((v) => draftOf(v, hits.get(v.sku)?.variant.id));
+    const incoming = group.variants.map((v) => {
+      const hit = hits.get(v.sku);
+      if (hit === undefined) return draftOf(v, undefined);
+      // the CSV contract has no tier column: an updated variant keeps its wholesale tiers (and
+      // validatePricing refuses a new MRP below one of them, as the SQL check does)
+      const pricing = { ...v.pricing, wholesaleTiers: hit.variant.pricing.wholesaleTiers };
+      return draftOf({ ...v, pricing }, hit.variant.id);
+    });
     const failed = (error: DomainError) =>
       group.variants.map((v) => errorRow(v, error.code, error.message));
     const details = product.updateDetails(

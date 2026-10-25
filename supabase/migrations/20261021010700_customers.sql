@@ -2,7 +2,7 @@
 -- customers: CRM profiles, addresses, purchase stats, rule-based segments, CSV import, duplicate merge
 -- and customer linking (a platform user sees a business's documents only after verifying the phone or
 -- email the business recorded; never on an unverified match). Writes that span tables or append events
--- are SQL functions; plain profile edits go through RLS. See docs/modules/customers.md.
+-- are SQL functions; plain profile edits go through RLS. See docs/modules/customers.md and ADR-0074.
 -- Permissions customer.view / customer.manage / customer.export are registered by the foundation.
 -- =============================================================================
 
@@ -22,20 +22,28 @@ create table public.customers (
   tags text[] not null default '{}',
   notes text check (notes is null or length(notes) <= 5000),
   consent jsonb not null default '{"marketing": false, "whatsapp": false}',
-  -- Set by customers_confirm_link / customers_link_by_qr once the contact is verified; never by clients.
+  -- Set by customers_confirm_link / customers_link_by_qr once the contact is verified; never by clients
+  -- (customers_guard_insert / customers_protect_columns).
   user_id uuid references auth.users (id) on delete set null,
   linked_at timestamptz,
-  merged_into_id uuid references public.customers (id),
+  merged_into_id uuid,
   source text not null default 'manual' check (source in ('manual', 'pos', 'import', 'storefront', 'claim', 'link')),
   status text not null default 'active' check (status in ('active', 'merged', 'deleted')),
   version integer not null default 1,
-  created_at timestamptz not null default now(),
+  -- Millisecond precision: list cursors travel through JavaScript dates, and a CSV import writes every
+  -- row with the same now(); a truncated cursor must still match its row exactly (keyset on created_at, id).
+  created_at timestamptz not null default date_trunc('milliseconds', now()),
   updated_at timestamptz not null default now(),
   created_by uuid,
   updated_by uuid,
   deleted_at timestamptz,
   constraint customers_status_deleted_at check ((status = 'active') = (deleted_at is null)),
-  constraint customers_merged_target check ((status = 'merged') = (merged_into_id is not null))
+  constraint customers_merged_target check ((status = 'merged') = (merged_into_id is not null)),
+  constraint customers_created_at_ms check (created_at = date_trunc('milliseconds', created_at)),
+  -- Every row that hangs off a customer (addresses, stats, balances, merge pointers) references
+  -- (id, organization_id), so no tenant can attach data to, or redirect facts into, another tenant's row.
+  constraint customers_id_organization_id_key unique (id, organization_id),
+  constraint customers_merged_into_fk foreign key (merged_into_id, organization_id) references public.customers (id, organization_id)
 );
 comment on table public.customers is 'A business''s record of one customer. The same person is a different row in every business; user_id ties them to one platform account once verified.';
 -- Identity per tenant: a live row holds a phone/email at most once; retired rows free them.
@@ -57,7 +65,7 @@ select app.add_standard_triggers('public.customers');
 
 create table public.customer_addresses (
   id uuid primary key default gen_random_uuid(),
-  customer_id uuid not null references public.customers (id) on delete cascade,
+  customer_id uuid not null,
   organization_id uuid not null references public.organizations (id) on delete cascade,
   label text check (label is null or length(label) <= 40),
   line1 text not null check (length(line1) between 1 and 200),
@@ -73,7 +81,9 @@ create table public.customer_addresses (
   updated_at timestamptz not null default now(),
   created_by uuid,
   updated_by uuid,
-  constraint customer_addresses_coordinates_pair check ((latitude is null) = (longitude is null))
+  constraint customer_addresses_coordinates_pair check ((latitude is null) = (longitude is null)),
+  constraint customer_addresses_customer_fk foreign key (customer_id, organization_id)
+    references public.customers (id, organization_id) on delete cascade
 );
 create index customer_addresses_customer_id_idx on public.customer_addresses (customer_id, created_at, id);
 create index customer_addresses_organization_id_idx on public.customer_addresses (organization_id);
@@ -81,7 +91,7 @@ create unique index customer_addresses_one_default_idx on public.customer_addres
 select app.add_standard_triggers('public.customer_addresses');
 
 create table public.customer_stats (
-  customer_id uuid primary key references public.customers (id) on delete cascade,
+  customer_id uuid primary key,
   organization_id uuid not null references public.organizations (id) on delete cascade,
   visit_count integer not null default 0 check (visit_count >= 0),
   lifetime_spend_minor bigint not null default 0,
@@ -92,7 +102,9 @@ create table public.customer_stats (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   created_by uuid,
-  updated_by uuid
+  updated_by uuid,
+  constraint customer_stats_customer_fk foreign key (customer_id, organization_id)
+    references public.customers (id, organization_id) on delete cascade
 );
 comment on table public.customer_stats is 'Read model re-summed from customer_invoice_balances after every sales fact (customers_record_sales_fact).';
 create index customer_stats_organization_id_idx on public.customer_stats (organization_id);
@@ -101,20 +113,29 @@ select app.add_standard_triggers('public.customer_stats');
 create table public.customer_invoice_balances (
   invoice_id uuid primary key,
   organization_id uuid not null references public.organizations (id) on delete cascade,
-  customer_id uuid not null references public.customers (id) on delete cascade,
+  customer_id uuid not null,
   currency char(3) not null default 'INR',
-  grand_total_minor bigint not null check (grand_total_minor >= 0),
-  paid_minor bigint not null default 0 check (paid_minor >= 0),
+  -- Sales facts arrive in any order (ADR-0004): whichever comes first creates the row, and the total and
+  -- issue date stay null until InvoiceIssued is seen. Only issued, open rows count toward the stats.
+  grand_total_minor bigint check (grand_total_minor is null or grand_total_minor >= 0),
+  issued_at timestamptz,
+  -- the smallest `remaining` any InvoicePaymentRecorded reported (payments only lower it); null before one
+  remaining_minor bigint,
+  -- InvoicePaid was seen
+  fully_paid boolean not null default false,
   -- credit_note_id -> credited minor units; keyed so a redelivered credit note is recognised
   credits jsonb not null default '{}',
+  -- void is sticky: an issue fact delivered after the void cannot reopen the invoice
   status text not null default 'open' check (status in ('open', 'void')),
-  issued_at timestamptz not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   created_by uuid,
-  updated_by uuid
+  updated_by uuid,
+  constraint customer_invoice_balances_issued check ((grand_total_minor is null) = (issued_at is null)),
+  constraint customer_invoice_balances_customer_fk foreign key (customer_id, organization_id)
+    references public.customers (id, organization_id) on delete cascade
 );
-comment on table public.customer_invoice_balances is 'One row per invoice a customer was billed for, so stats re-sum exactly (merges) and sales events replay safely.';
+comment on table public.customer_invoice_balances is 'One row per invoice a customer was billed for, so stats re-sum exactly (merges) and sales events replay safely in any order.';
 create index customer_invoice_balances_customer_id_idx on public.customer_invoice_balances (customer_id);
 create index customer_invoice_balances_organization_id_idx on public.customer_invoice_balances (organization_id);
 select app.add_standard_triggers('public.customer_invoice_balances');
@@ -149,7 +170,7 @@ create table public.customer_link_verifications (
   otp_hash text not null,
   expires_at timestamptz not null,
   attempts integer not null default 0 check (attempts >= 0),
-  max_attempts integer not null default 5 check (max_attempts > 0),
+  max_attempts integer not null default 5 check (max_attempts between 1 and 5),
   verified_at timestamptz,
   created_at timestamptz not null default now()
 );
@@ -166,15 +187,38 @@ create table public.customer_contacts_verified (
 comment on table public.customer_contacts_verified is 'Contacts a user proved they own; linking joins customers.phone/email on these.';
 
 -- -----------------------------------------------------------------------------
--- Triggers: column guard, single default address, segment validation
+-- Triggers: column guards, single default address, segment validation
 -- -----------------------------------------------------------------------------
--- Clients (role authenticated) may edit the profile and soft-delete; linking, merging and provenance
--- belong to the SQL functions, which run as their owner and are therefore exempt.
-create or replace function app.customers_protect_columns() returns trigger
-language plpgsql as $$
+-- Clients (role authenticated) create plain active rows. Linking, merging and retiring belong to the SQL
+-- functions, which run as their owner and are therefore exempt. Without this guard a member could insert
+-- a row already "linked" to any user, or a "merged" row pointing at a customer whose facts it would then
+-- receive.
+create or replace function app.customers_guard_insert() returns trigger
+language plpgsql set search_path = public as $$
 begin
   if current_user = 'authenticated' then
-    if new.user_id is distinct from old.user_id
+    if new.user_id is not null or new.linked_at is not null or new.merged_into_id is not null
+       or new.status is distinct from 'active' or new.deleted_at is not null then
+      raise exception 'FORBIDDEN: linking, merging and retiring are managed by the platform' using errcode = '42501';
+    end if;
+    new.created_at := now();
+    new.created_by := auth.uid();
+    new.updated_by := auth.uid();
+    new.version := 1;
+  end if;
+  new.created_at := date_trunc('milliseconds', coalesce(new.created_at, now()));
+  return new;
+end $$;
+create trigger customers_guard_insert before insert on public.customers
+  for each row execute function app.customers_guard_insert();
+
+-- Clients may edit the profile and soft-delete; identity, linking, merging and provenance never change.
+create or replace function app.customers_protect_columns() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if current_user = 'authenticated' then
+    if new.id is distinct from old.id
+       or new.user_id is distinct from old.user_id
        or new.linked_at is distinct from old.linked_at
        or new.merged_into_id is distinct from old.merged_into_id
        or new.organization_id is distinct from old.organization_id
@@ -193,17 +237,46 @@ end $$;
 create trigger customers_protect_columns before update on public.customers
   for each row execute function app.customers_protect_columns();
 
+-- One default per customer. Runs as the writer (RLS applies) and only ever touches the writer's tenant:
+-- the composite foreign key already ties the address to a customer of the same organization.
 create or replace function app.customers_single_default_address() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql set search_path = public as $$
 begin
   if new.is_default then
     update public.customer_addresses set is_default = false
-     where customer_id = new.customer_id and is_default and id <> new.id;
+     where customer_id = new.customer_id and organization_id = new.organization_id and is_default and id <> new.id;
   end if;
   return new;
 end $$;
 create trigger customer_addresses_single_default before insert or update of is_default, customer_id on public.customer_addresses
   for each row execute function app.customers_single_default_address();
+
+-- System segments ship with the product: clients cannot create, edit or retire them, and the key other
+-- modules reference never changes once written.
+create or replace function app.customer_segments_guard() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if current_user = 'authenticated' then
+    if tg_op = 'INSERT' then
+      if new.is_system then
+        raise exception 'SEGMENT_SYSTEM_READONLY: system segments are managed by the platform' using errcode = '42501';
+      end if;
+      new.version := 1;
+    else
+      if old.is_system then
+        raise exception 'SEGMENT_SYSTEM_READONLY: %', old.id using errcode = '42501';
+      end if;
+      if new.id is distinct from old.id or new.organization_id is distinct from old.organization_id
+         or new.key is distinct from old.key or new.is_system is distinct from old.is_system
+         or new.created_at is distinct from old.created_at then
+        raise exception 'FORBIDDEN: a segment''s identity and key never change' using errcode = '42501';
+      end if;
+    end if;
+  end if;
+  return new;
+end $$;
+create trigger customer_segments_guard before insert or update on public.customer_segments
+  for each row execute function app.customer_segments_guard();
 
 -- -----------------------------------------------------------------------------
 -- Helpers
@@ -239,6 +312,17 @@ begin
   return v_user;
 end $$;
 
+-- Server-only functions (the event worker, the application server with the service role). The grant is
+-- the first line of defence; this check is the second, for the day a default privilege leaks EXECUTE to
+-- anon or authenticated (Supabase grants it on every new public function).
+create or replace function app.customers_require_worker() returns void
+language plpgsql stable set search_path = public as $$
+begin
+  if auth.uid() is not null or coalesce(auth.role(), '') in ('anon', 'authenticated') then
+    raise exception 'FORBIDDEN: server only' using errcode = '42501';
+  end if;
+end $$;
+
 -- Tags as stored: trimmed, lower-cased, de-duplicated, sorted (what the application sends).
 create or replace function app.customers_tags(p_tags jsonb) returns text[]
 language sql immutable as $$
@@ -260,7 +344,8 @@ language sql immutable as $$
     'whatsapp', coalesce((p_patch ->> 'whatsapp')::boolean, (p_base ->> 'whatsapp')::boolean, false))
 $$;
 
--- Follows merged_into_id so facts and stats about a merged row land on the survivor.
+-- Follows merged_into_id so facts and stats about a merged row land on the survivor. Every hop stays in
+-- p_org (the composite foreign key makes a cross-tenant pointer impossible anyway).
 create or replace function app.customers_resolve_merged(p_org uuid, p_customer uuid) returns uuid
 language plpgsql stable security definer set search_path = public as $$
 declare v_id uuid := p_customer; v_next uuid; v_hops integer := 0;
@@ -279,25 +364,32 @@ language sql immutable as $$
   select coalesce(sum(value::bigint), 0) from jsonb_each_text(coalesce(p_credits, '{}'::jsonb))
 $$;
 
--- Re-sums a customer's stats row from the balances (visit count and dates follow open invoices,
--- lifetime spend is totals minus credit notes, outstanding is never negative).
+-- Re-sums a customer's stats row from the balances. Only issued, open invoices count: visit count and
+-- dates follow them, lifetime spend is totals minus credit notes, outstanding is total minus paid minus
+-- credited and never negative. Mirrors summarizeBalances in packages/modules/customers/src/domain/stats.ts.
 create or replace function app.customers_resum_stats(p_org uuid, p_customer uuid) returns public.customer_stats
 language plpgsql security definer set search_path = public as $$
 declare v_row public.customer_stats%rowtype;
 begin
   insert into public.customer_stats (customer_id, organization_id, visit_count, lifetime_spend_minor, outstanding_minor, currency, first_purchase_at, last_purchase_at)
   select p_customer, p_org,
-         count(*) filter (where b.status = 'open'),
-         coalesce(sum(greatest(b.grand_total_minor - app.customers_credited_minor(b.credits), 0)) filter (where b.status = 'open'), 0),
-         coalesce(sum(greatest(b.grand_total_minor - b.paid_minor - app.customers_credited_minor(b.credits), 0)) filter (where b.status = 'open'), 0),
-         coalesce(min(b.currency), 'INR'),
-         min(b.issued_at) filter (where b.status = 'open'),
-         max(b.issued_at) filter (where b.status = 'open')
-    from public.customer_invoice_balances b
-   where b.customer_id = p_customer and b.organization_id = p_org
+         count(*) filter (where c.counted),
+         coalesce(sum(greatest(c.total - c.credited, 0)) filter (where c.counted), 0),
+         coalesce(sum(greatest(c.total - c.paid - c.credited, 0)) filter (where c.counted), 0),
+         coalesce(min(c.currency) filter (where c.counted), 'INR'),
+         min(c.issued_at) filter (where c.counted),
+         max(c.issued_at) filter (where c.counted)
+    from (
+      select b.currency, b.issued_at, b.grand_total_minor as total,
+             b.status = 'open' and b.issued_at is not null as counted,
+             app.customers_credited_minor(b.credits) as credited,
+             case when b.fully_paid then b.grand_total_minor
+                  else least(greatest(b.grand_total_minor - coalesce(b.remaining_minor, b.grand_total_minor), 0), b.grand_total_minor)
+             end as paid
+        from public.customer_invoice_balances b
+       where b.customer_id = p_customer and b.organization_id = p_org) c
   on conflict (customer_id) do update
-    set organization_id = excluded.organization_id,
-        visit_count = excluded.visit_count,
+    set visit_count = excluded.visit_count,
         lifetime_spend_minor = excluded.lifetime_spend_minor,
         outstanding_minor = excluded.outstanding_minor,
         currency = excluded.currency,
@@ -369,10 +461,25 @@ language sql immutable as $$
               else 'array[' || (select string_agg(app.segment_literal(x), ',' order by ord) from unnest(p_values) with ordinality as t(x, ord)) || ']::text[]' end
 $$;
 
+-- Leaves in a (structurally valid) condition tree; MAX_SEGMENT_LEAVES in the TypeScript validator.
+create or replace function app.segment_leaf_count(p_node jsonb) returns integer
+language plpgsql immutable as $$
+declare v_key text; v_total integer := 0; v_item jsonb;
+begin
+  if p_node is null or jsonb_typeof(p_node) <> 'object' then return 0; end if;
+  v_key := case when p_node ? 'all' then 'all' when p_node ? 'any' then 'any' else null end;
+  if v_key is null then return 1; end if;
+  if jsonb_typeof(p_node -> v_key) <> 'array' then return 0; end if;
+  for v_item in select value from jsonb_array_elements(p_node -> v_key) loop
+    v_total := v_total + app.segment_leaf_count(v_item);
+  end loop;
+  return v_total;
+end $$;
+
 create or replace function app.segment_to_sql(p_node jsonb, p_depth integer default 1) returns text
 language plpgsql immutable as $$
 declare
-  v_key text; v_items jsonb; v_item jsonb; v_parts text[] := '{}';
+  v_key text; v_items jsonb; v_item jsonb; v_parts text[] := '{}'; v_sql text;
   v_fact text; v_op text; v_value jsonb; v_column text; v_list text[]; v_s text; v_contains text;
 begin
   if p_node is null or jsonb_typeof(p_node) <> 'object' then
@@ -387,9 +494,15 @@ begin
       v_parts := v_parts || app.segment_to_sql(v_item, p_depth + 1);
     end loop;
     if v_key = 'all' then
-      return case when cardinality(v_parts) = 0 then 'true' else '(' || array_to_string(v_parts, ' and ') || ')' end;
+      v_sql := case when cardinality(v_parts) = 0 then 'true' else '(' || array_to_string(v_parts, ' and ') || ')' end;
+    else
+      v_sql := case when cardinality(v_parts) = 0 then 'false' else '(' || array_to_string(v_parts, ' or ') || ')' end;
     end if;
-    return case when cardinality(v_parts) = 0 then 'false' else '(' || array_to_string(v_parts, ' or ') || ')' end;
+    -- The tree is known to be shallow here, so counting its leaves is cheap.
+    if p_depth = 1 and app.segment_leaf_count(p_node) > 50 then
+      raise exception 'SEGMENT_INVALID_CONDITIONS: too many conditions';
+    end if;
+    return v_sql;
   end if;
   if p_depth = 1 then raise exception 'SEGMENT_INVALID_CONDITIONS: root must be an all/any group'; end if;
   v_fact := p_node ->> 'fact';
@@ -436,7 +549,8 @@ begin
   end case;
 end $$;
 
--- Conditions are checked on every write, so a stored segment is always translatable.
+-- Conditions are checked on every write, so a stored segment is always translatable (and readable by the
+-- TypeScript validator, which applies the same depth, list and leaf limits).
 create or replace function app.customer_segments_validate() returns trigger
 language plpgsql as $$
 begin
@@ -446,7 +560,8 @@ end $$;
 create trigger customer_segments_validate before insert or update on public.customer_segments
   for each row execute function app.customer_segments_validate();
 
--- The facts the DSL is evaluated against; alias `f` in the generated SQL. Live customers only.
+-- The facts the DSL is evaluated against; alias `f` in the generated SQL. Live customers only. Owner-only
+-- (no grants): it spans tenants and is read inside the security definer functions below.
 create or replace view app.customer_segment_facts as
 select c.id as customer_id,
        c.organization_id,
@@ -458,10 +573,10 @@ select c.id as customer_id,
        a.city,
        c.is_b2b
   from public.customers c
-  left join public.customer_stats s on s.customer_id = c.id
+  left join public.customer_stats s on s.customer_id = c.id and s.organization_id = c.organization_id
   left join lateral (
     select x.city from public.customer_addresses x
-     where x.customer_id = c.id
+     where x.customer_id = c.id and x.organization_id = c.organization_id
      order by x.is_default desc, x.created_at, x.id
      limit 1) a on true
  where c.status = 'active' and c.deleted_at is null;
@@ -506,6 +621,7 @@ begin
 end $$;
 
 -- Search (name trigram/substring, phone digits, email), filters and keyset pagination, newest first.
+-- created_at is stored at millisecond precision, so a cursor taken from a JavaScript date matches its row.
 create or replace function public.customers_search(
   p_org uuid,
   p_search text default null,
@@ -517,7 +633,7 @@ create or replace function public.customers_search(
   p_after_id uuid default null,
   p_limit integer default 26
 ) returns setof public.customers
-language plpgsql stable security definer set search_path = public as $$
+language plpgsql stable security definer set search_path = public, extensions as $$
 declare
   v_q text := nullif(btrim(coalesce(p_search, '')), '');
   v_like text;
@@ -525,7 +641,9 @@ declare
 begin
   perform app.customers_require_permission(p_org, 'customer.view');
   v_like := '%' || replace(replace(replace(coalesce(v_q, ''), '\', '\\'), '%', '\%'), '_', '\_') || '%';
-  v_digits := nullif(regexp_replace(coalesce(v_q, ''), '[\s\-()]', '', 'g'), '');
+  -- Only digits (and a leading +) can be part of a stored E.164 phone; anything else would be a LIKE wildcard.
+  v_digits := nullif(regexp_replace(coalesce(v_q, ''), '[^0-9+]', '', 'g'), '');
+  if v_digits is not null and v_digits !~ '[0-9]' then v_digits := null; end if;
   return query
     select c.*
       from public.customers c
@@ -534,7 +652,7 @@ begin
        and (v_q is null
             or c.display_name ilike v_like
             or c.display_name % v_q
-            or (v_digits is not null and c.phone like '%' || v_digits || '%')
+            or (v_digits is not null and v_q ~ '^[0-9+\s\-()]+$' and c.phone like '%' || v_digits || '%')
             or c.email::text ilike v_like)
        and (p_tags is null or c.tags && p_tags)
        and (p_is_b2b is null or c.is_b2b = p_is_b2b)
@@ -543,24 +661,26 @@ begin
             or c.created_at < p_after_created_at
             or (c.created_at = p_after_created_at and c.id < coalesce(p_after_id, c.id)))
      order by c.created_at desc, c.id desc
-     limit greatest(coalesce(p_limit, 26), 1);
+     limit least(greatest(coalesce(p_limit, 26), 1), 101);
 end $$;
 
--- Pairs of live customers with near-identical names; the application groups them.
+-- Pairs of live customers with near-identical names; the application groups them. `%` (pg_trgm's 0.3
+-- threshold) lets the trigram index prune candidates per row; the 0.5 cut is applied on top.
 create or replace function public.customers_find_duplicates(p_org uuid, p_limit integer default 50)
 returns table (customer_id_a uuid, customer_id_b uuid, score real)
-language plpgsql stable security definer set search_path = public as $$
+language plpgsql stable security definer set search_path = public, extensions as $$
 begin
   perform app.customers_require_permission(p_org, 'customer.view');
   return query
     select a.id, b.id, similarity(a.display_name, b.display_name)
       from public.customers a
       join public.customers b
-        on b.organization_id = a.organization_id and b.id > a.id and b.status = 'active' and b.deleted_at is null
+        on b.display_name % a.display_name
+       and b.organization_id = a.organization_id and b.id > a.id and b.status = 'active' and b.deleted_at is null
      where a.organization_id = p_org and a.status = 'active' and a.deleted_at is null
        and similarity(a.display_name, b.display_name) >= 0.5
      order by 3 desc, 1, 2
-     limit greatest(coalesce(p_limit, 50), 1) * 10;
+     limit least(greatest(coalesce(p_limit, 50), 1), 200) * 10;
 end $$;
 
 -- CSV import commit: one transaction, a savepoint per row, per-row results
@@ -578,6 +698,9 @@ declare
   v_results jsonb := '[]'::jsonb;
 begin
   perform app.customers_require_permission(p_org, 'customer.manage');
+  if jsonb_typeof(coalesce(p_rows, '[]'::jsonb)) <> 'array' or jsonb_array_length(coalesce(p_rows, '[]'::jsonb)) > 5000 then
+    raise exception 'CUSTOMER_IMPORT_TOO_LARGE: at most 5000 rows';
+  end if;
   for v_row in select value from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) loop
     v_row_number := (v_row ->> 'rowNumber')::integer;
     v_profile := v_row -> 'profile';
@@ -627,13 +750,17 @@ begin
 end $$;
 
 -- Merge: retires the losers, repoints every customer_id reference that exists, applies the survivor
--- patch the application computed (planMerge), re-sums stats and appends CustomerMerged.
+-- patch the application computed (planMerge), re-sums stats and appends CustomerMerged. Every row is
+-- locked in id order first (two merges over the same rows cannot deadlock), and p_expected_versions
+-- ({customerId: version}, what the plan was computed from) turns a concurrent edit into CONFLICT instead
+-- of silently overwriting it.
 create or replace function public.customers_merge(
   p_org uuid,
   p_survivor uuid,
   p_losers uuid[],
   p_profile jsonb,
-  p_correlation_id text default null
+  p_correlation_id text default null,
+  p_expected_versions jsonb default null
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
@@ -641,14 +768,16 @@ declare
   v_survivor public.customers%rowtype;
   v_loser public.customers%rowtype;
   v_user_id uuid; v_linked_at timestamptz;
-  v_distinct uuid[] := array(select distinct unnest(p_losers));
+  -- the losers without repeats, in the order given (the event lists them that way)
+  v_distinct uuid[] := array(select x from unnest(coalesce(p_losers, '{}')) with ordinality as t(x, ord) where x is not null group by x order by min(ord));
   v_table text;
 begin
   perform app.customers_require_permission(p_org, 'customer.manage');
   if cardinality(v_distinct) = 0 then raise exception 'CUSTOMER_MERGE_INVALID: nothing to merge'; end if;
   if cardinality(v_distinct) > 20 then raise exception 'CUSTOMER_MERGE_INVALID: at most 20 customers'; end if;
   if p_survivor = any (v_distinct) then raise exception 'CUSTOMER_MERGE_INVALID: survivor cannot be a loser'; end if;
-  select * into v_survivor from public.customers where id = p_survivor and organization_id = p_org for update;
+  perform 1 from public.customers where id = any (array[p_survivor] || v_distinct) and organization_id = p_org order by id for update;
+  select * into v_survivor from public.customers where id = p_survivor and organization_id = p_org;
   if v_survivor.id is null then raise exception 'CUSTOMER_NOT_FOUND: %', p_survivor; end if;
   if v_survivor.status <> 'active' or v_survivor.deleted_at is not null then
     raise exception 'CUSTOMER_MERGE_INVALID: survivor is not active';
@@ -658,7 +787,7 @@ begin
   end if;
   v_user_id := v_survivor.user_id;
   v_linked_at := v_survivor.linked_at;
-  for v_loser in select * from public.customers where id = any (v_distinct) and organization_id = p_org order by id for update loop
+  for v_loser in select * from public.customers where id = any (v_distinct) and organization_id = p_org order by id loop
     if v_loser.status <> 'active' or v_loser.deleted_at is not null then
       raise exception 'CUSTOMER_MERGE_INVALID: loser % is not active', v_loser.id;
     end if;
@@ -669,25 +798,37 @@ begin
       v_user_id := v_loser.user_id;
       v_linked_at := v_loser.linked_at;
     end if;
-    -- Retire first so the loser's phone/email leave the unique partial indexes.
-    update public.customers
-       set status = 'merged', merged_into_id = p_survivor, deleted_at = now(), updated_by = v_user
-     where id = v_loser.id;
-    update public.customer_addresses set customer_id = p_survivor, is_default = false where customer_id = v_loser.id;
-    update public.customer_invoice_balances set customer_id = p_survivor where customer_id = v_loser.id;
-    delete from public.customer_stats where customer_id = v_loser.id;
-    -- Later waves add tables that reference customers; repoint whichever exist.
-    foreach v_table in array array[
+  end loop;
+  if p_expected_versions is not null then
+    for v_loser in select * from public.customers where id = any (array[p_survivor] || v_distinct) and organization_id = p_org order by id loop
+      if (p_expected_versions ->> v_loser.id::text) is not null
+         and (p_expected_versions ->> v_loser.id::text)::integer <> v_loser.version then
+        raise exception 'CONFLICT: customer % changed since the merge was planned', v_loser.id;
+      end if;
+    end loop;
+  end if;
+  -- Later waves add tables that reference customers; repoint whichever exist (migration order free).
+  -- TODO(later-merge-repoint): tables keyed by customer (loyalty_accounts' primary key, counters) cannot
+  -- be repointed blindly; their owners should fold balances on CustomerMerged and leave this list.
+  foreach v_table in array array[
       'public.quotations', 'public.sales_orders', 'public.invoices', 'public.credit_notes', 'public.invoice_payments',
       'public.orders', 'public.claims', 'public.vouchers', 'public.draw_entries', 'public.loyalty_accounts',
       'public.reviews', 'public.storefront_orders'] loop
-      if to_regclass(v_table) is not null and exists (
-        select 1 from information_schema.columns
-         where table_schema = split_part(v_table, '.', 1) and table_name = split_part(v_table, '.', 2) and column_name = 'customer_id') then
-        execute format('update %s set customer_id = $1 where customer_id = $2', v_table) using p_survivor, v_loser.id;
-      end if;
-    end loop;
+    if to_regclass(v_table) is not null and exists (
+      select 1 from information_schema.columns
+       where table_schema = split_part(v_table, '.', 1) and table_name = split_part(v_table, '.', 2) and column_name = 'customer_id') then
+      execute format('update %s set customer_id = $1 where customer_id = any ($2)', v_table) using p_survivor, v_distinct;
+    end if;
   end loop;
+  -- Retire first so the losers' phone/email leave the unique partial indexes before the survivor takes them.
+  update public.customers
+     set status = 'merged', merged_into_id = p_survivor, deleted_at = now(), updated_by = v_user
+   where id = any (v_distinct) and organization_id = p_org;
+  update public.customer_addresses set customer_id = p_survivor, is_default = false
+   where customer_id = any (v_distinct) and organization_id = p_org;
+  update public.customer_invoice_balances set customer_id = p_survivor
+   where customer_id = any (v_distinct) and organization_id = p_org;
+  delete from public.customer_stats where customer_id = any (v_distinct) and organization_id = p_org;
   update public.customers
      set display_name = coalesce(nullif(p_profile ->> 'displayName', ''), display_name),
          phone = nullif(btrim(coalesce(p_profile ->> 'phone', '')), ''),
@@ -708,7 +849,7 @@ begin
     perform app.customers_resum_stats(p_org, p_survivor);
   end if;
   perform app.append_event('CustomerMerged', 1, p_org, v_user,
-    jsonb_build_object('organizationId', p_org, 'survivorCustomerId', p_survivor, 'mergedCustomerIds', to_jsonb(p_losers)),
+    jsonb_build_object('organizationId', p_org, 'survivorCustomerId', p_survivor, 'mergedCustomerIds', to_jsonb(v_distinct)),
     p_correlation_id, null);
   return to_jsonb(v_survivor);
 end $$;
@@ -716,14 +857,19 @@ end $$;
 -- customerId -> userId for linked customers (members see their own tenants; the worker sees all).
 create or replace function public.customers_user_ids(p_customer_ids uuid[])
 returns table (customer_id uuid, user_id uuid)
-language sql stable security definer set search_path = public as $$
-  select c.id, c.user_id
-    from public.customers c
-   where c.id = any (p_customer_ids) and c.user_id is not null
-     and (auth.uid() is null or app.has_permission(c.organization_id, 'customer.view'))
-$$;
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if auth.uid() is null and coalesce(auth.role(), '') in ('anon', 'authenticated') then
+    raise exception 'UNAUTHENTICATED: sign in' using errcode = '28000';
+  end if;
+  return query
+    select c.id, c.user_id
+      from public.customers c
+     where c.id = any (p_customer_ids) and c.user_id is not null
+       and (auth.uid() is null or app.has_permission(c.organization_id, 'customer.view'));
+end $$;
 
--- Segment preview before saving: {count, sample: [customer rows]} newest first.
+-- Segment preview before saving: {count, sample: [customer rows]} newest first (sample capped at 50).
 create or replace function public.customers_segment_preview(p_org uuid, p_conditions jsonb, p_sample integer default 10)
 returns jsonb
 language plpgsql stable security definer set search_path = public as $$
@@ -740,7 +886,7 @@ begin
              where f.organization_id = $1 and (%s)
              order by c.created_at desc, c.id desc
              limit $2) s', v_sql)
-     into v_sample using p_org, greatest(coalesce(p_sample, 10), 0);
+     into v_sample using p_org, least(greatest(coalesce(p_sample, 10), 0), 50);
   return jsonb_build_object('count', v_count, 'sample', v_sample);
 end $$;
 
@@ -807,8 +953,10 @@ end $$;
 -- Functions: worker side (service role) - sales facts keep the stats read model current
 -- -----------------------------------------------------------------------------
 -- p_kind: issued (amount = grand total, at = issued_at) | payment (amount = remaining) | paid | voided
---       | credit_note (amount = total, ref = credit note id). Idempotent per fact; facts about an
---       invoice nobody issued yet are ignored; facts about a merged customer land on the survivor.
+--       | credit_note (amount = total, ref = credit note id). Idempotent per fact and independent of
+--       delivery order (ADR-0004): the first fact about an invoice creates its row, each fact sets only
+--       its own column, and only issued, open rows count. Facts about a merged customer land on the
+--       survivor. Mirrors the reducers in packages/modules/customers/src/domain/stats.ts.
 create or replace function public.customers_record_sales_fact(
   p_org uuid,
   p_customer uuid,
@@ -821,59 +969,62 @@ create or replace function public.customers_record_sales_fact(
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  v_customer uuid := app.customers_resolve_merged(p_org, p_customer);
+  v_customer uuid;
   v_balance public.customer_invoice_balances%rowtype;
-  v_paid bigint;
 begin
+  perform app.customers_require_worker();
+  if p_kind is null or p_kind not in ('issued', 'payment', 'paid', 'voided', 'credit_note') then
+    raise exception 'VALIDATION_FAILED: kind %', coalesce(p_kind, '?');
+  end if;
+  if p_kind in ('issued', 'payment', 'credit_note') and p_amount_minor is null then
+    raise exception 'VALIDATION_FAILED: amount';
+  end if;
+  if p_kind = 'credit_note' and coalesce(p_ref, '') = '' then raise exception 'VALIDATION_FAILED: credit note id'; end if;
+  v_customer := app.customers_resolve_merged(p_org, p_customer);
+  if not exists (select 1 from public.customers where id = v_customer and organization_id = p_org) then
+    raise exception 'CUSTOMER_NOT_FOUND: %', p_customer;
+  end if;
+  insert into public.customer_invoice_balances (invoice_id, organization_id, customer_id, currency)
+  values (p_invoice, p_org, v_customer, coalesce(p_currency, 'INR'))
+  on conflict (invoice_id) do nothing;
   select * into v_balance from public.customer_invoice_balances where invoice_id = p_invoice and organization_id = p_org for update;
+  if v_balance.invoice_id is null then
+    raise exception 'CONFLICT: invoice % belongs to another organization', p_invoice;
+  end if;
   case p_kind
     when 'issued' then
-      if v_balance.invoice_id is null then
-        insert into public.customer_invoice_balances (invoice_id, organization_id, customer_id, currency, grand_total_minor, issued_at)
-        values (p_invoice, p_org, v_customer, coalesce(p_currency, 'INR'), coalesce(p_amount_minor, 0), coalesce(p_at, now()))
-        returning * into v_balance;
-      end if;
-    when 'payment' then
-      if v_balance.invoice_id is null then return to_jsonb(app.customers_current_stats(p_org, v_customer)); end if;
-      -- remaining comes from the event, so paid = total - remaining is exact and replay-safe; never goes down
-      v_paid := least(greatest(v_balance.grand_total_minor - coalesce(p_amount_minor, 0), 0), v_balance.grand_total_minor);
-      update public.customer_invoice_balances set paid_minor = greatest(paid_minor, v_paid) where invoice_id = p_invoice returning * into v_balance;
-    when 'paid' then
-      if v_balance.invoice_id is null then return to_jsonb(app.customers_current_stats(p_org, v_customer)); end if;
-      update public.customer_invoice_balances set paid_minor = grand_total_minor where invoice_id = p_invoice returning * into v_balance;
-    when 'voided' then
-      if v_balance.invoice_id is null then return to_jsonb(app.customers_current_stats(p_org, v_customer)); end if;
-      update public.customer_invoice_balances set status = 'void' where invoice_id = p_invoice returning * into v_balance;
-    when 'credit_note' then
-      if p_ref is null or p_ref = '' then raise exception 'VALIDATION_FAILED: credit note id'; end if;
-      if v_balance.invoice_id is null then return to_jsonb(app.customers_current_stats(p_org, v_customer)); end if;
+      -- the first issue fact wins; a redelivery (or a late duplicate) changes nothing
       update public.customer_invoice_balances
-         set credits = case when credits ? p_ref then credits else credits || jsonb_build_object(p_ref, coalesce(p_amount_minor, 0)) end
-       where invoice_id = p_invoice returning * into v_balance;
-    else
-      raise exception 'VALIDATION_FAILED: kind %', coalesce(p_kind, '?');
+         set grand_total_minor = p_amount_minor, issued_at = coalesce(p_at, now()), currency = coalesce(p_currency, currency)
+       where invoice_id = p_invoice and issued_at is null;
+    when 'payment' then
+      -- remaining comes from the event, so the smallest one seen is the latest state: replay-safe
+      update public.customer_invoice_balances
+         set remaining_minor = least(coalesce(remaining_minor, p_amount_minor), p_amount_minor)
+       where invoice_id = p_invoice;
+    when 'paid' then
+      update public.customer_invoice_balances set fully_paid = true where invoice_id = p_invoice and not fully_paid;
+    when 'voided' then
+      update public.customer_invoice_balances set status = 'void' where invoice_id = p_invoice and status <> 'void';
+    when 'credit_note' then
+      update public.customer_invoice_balances
+         set credits = credits || jsonb_build_object(p_ref, p_amount_minor)
+       where invoice_id = p_invoice and not (credits ? p_ref);
   end case;
   return to_jsonb(app.customers_resum_stats(p_org, v_balance.customer_id));
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Functions: customer side (the signed-in platform user; auth.uid())
+-- Functions: application server (service role) - issuing link codes and QR linking (ADR-0074)
 -- -----------------------------------------------------------------------------
--- True when any business recorded the contact on a live row. Reveals nothing about which business.
-create or replace function public.customers_contact_exists(p_contact_type text, p_contact_value text) returns boolean
-language plpgsql stable security definer set search_path = public as $$
-begin
-  perform app.customers_require_user();
-  if p_contact_type = 'phone' then
-    return exists (select 1 from public.customers where phone = p_contact_value and status = 'active' and deleted_at is null);
-  elsif p_contact_type = 'email' then
-    return exists (select 1 from public.customers where email = p_contact_value::citext and status = 'active' and deleted_at is null);
-  end if;
-  raise exception 'VALIDATION_FAILED: contact type';
-end $$;
-
--- Starts a verification: at most 3 starts per user per rolling hour (serialised per user).
+-- Stores a verification for p_user_id: the server minted the code, sends it to the contact and passes
+-- only its salted hash. Never callable by the user: whoever chooses the hash knows the code, so a user
+-- who could call this could "verify" someone else's phone and be linked to every business's record of it.
+-- At most 3 starts per user per rolling hour (serialised per user). A start for a contact no business
+-- recorded counts toward that limit but is stored exhausted ({matched: false}), so probing for which
+-- phones are on the platform stays bounded. Expiry and attempts are capped at 10 minutes and 5.
 create or replace function public.customers_start_link(
+  p_user_id uuid,
   p_id uuid,
   p_contact_type text,
   p_contact_value text,
@@ -884,23 +1035,82 @@ create or replace function public.customers_start_link(
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  v_user uuid := app.customers_require_user();
   v_recent integer;
+  v_matched boolean;
+  v_max_attempts integer := least(greatest(coalesce(p_max_attempts, 5), 1), 5);
+  v_latest_expiry timestamptz := now() + interval '10 minutes';
   v_row public.customer_link_verifications%rowtype;
 begin
-  if p_contact_type not in ('phone', 'email') then raise exception 'VALIDATION_FAILED: contact type'; end if;
-  if coalesce(p_contact_value, '') = '' or coalesce(p_otp_hash, '') = '' then raise exception 'VALIDATION_FAILED: contact and hash'; end if;
-  perform pg_advisory_xact_lock(hashtext('customers_start_link:' || v_user::text));
+  perform app.customers_require_worker();
+  if p_user_id is null then raise exception 'VALIDATION_FAILED: user'; end if;
+  if p_contact_type is null or p_contact_type not in ('phone', 'email') then raise exception 'VALIDATION_FAILED: contact type'; end if;
+  if coalesce(p_contact_value, '') = '' or coalesce(p_otp_hash, '') !~ '^[0-9a-f]{64}$' then
+    raise exception 'VALIDATION_FAILED: contact and hash';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('customers_start_link:' || p_user_id::text));
   select count(*) into v_recent from public.customer_link_verifications
-   where user_id = v_user and created_at > now() - interval '1 hour';
+   where user_id = p_user_id and created_at > now() - interval '1 hour';
   if v_recent >= 3 then raise exception 'LINK_RATE_LIMITED: 3 per hour'; end if;
-  insert into public.customer_link_verifications (id, user_id, contact_type, contact_value, contact_masked, otp_hash, expires_at, max_attempts)
-  values (coalesce(p_id, gen_random_uuid()), v_user, p_contact_type, p_contact_value, coalesce(p_contact_masked, ''), p_otp_hash,
-          coalesce(p_expires_at, now() + interval '10 minutes'), greatest(coalesce(p_max_attempts, 5), 1))
+  v_matched := case p_contact_type
+    when 'phone' then exists (select 1 from public.customers where phone = p_contact_value and status = 'active' and deleted_at is null)
+    else exists (select 1 from public.customers where email = p_contact_value::citext and status = 'active' and deleted_at is null)
+  end;
+  insert into public.customer_link_verifications (id, user_id, contact_type, contact_value, contact_masked, otp_hash, expires_at, attempts, max_attempts)
+  values (coalesce(p_id, gen_random_uuid()), p_user_id, p_contact_type, p_contact_value, coalesce(p_contact_masked, ''), p_otp_hash,
+          least(coalesce(p_expires_at, v_latest_expiry), v_latest_expiry),
+          case when v_matched then 0 else v_max_attempts end, v_max_attempts)
   returning * into v_row;
-  return to_jsonb(v_row) - 'otp_hash' - 'contact_value';
+  return (to_jsonb(v_row) - 'otp_hash' - 'contact_value') || jsonb_build_object('matched', v_matched);
 end $$;
 
+-- Invoice QR (after the server verified the QR signature): links at once when the row's contact is one
+-- p_user_id already verified, otherwise names the contact so the server can send it a code. The full
+-- contact goes to the server only; a user calling this directly could read any customer's phone.
+create or replace function public.customers_link_by_qr(p_user_id uuid, p_customer_id uuid, p_correlation_id text default null)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  c public.customers%rowtype;
+  v_now timestamptz := now();
+  v_verified boolean := false;
+begin
+  perform app.customers_require_worker();
+  if p_user_id is null then raise exception 'VALIDATION_FAILED: user'; end if;
+  select * into c from public.customers where id = p_customer_id for update;
+  if c.id is null or c.status <> 'active' or c.deleted_at is not null then
+    raise exception 'CUSTOMER_NOT_FOUND: %', p_customer_id;
+  end if;
+  if c.user_id = p_user_id then
+    return jsonb_build_object('outcome', 'already_linked', 'organizationId', c.organization_id, 'customerId', c.id, 'contact', null);
+  end if;
+  if c.user_id is not null then raise exception 'CUSTOMER_ALREADY_LINKED: %', c.id; end if;
+  v_verified := (c.phone is not null and exists (
+                   select 1 from public.customer_contacts_verified v
+                    where v.user_id = p_user_id and v.contact_type = 'phone' and v.contact_value = c.phone))
+             or (c.email is not null and exists (
+                   select 1 from public.customer_contacts_verified v
+                    where v.user_id = p_user_id and v.contact_type = 'email' and v.contact_value::citext = c.email));
+  if v_verified then
+    update public.customers set user_id = p_user_id, linked_at = v_now, updated_by = p_user_id where id = c.id;
+    perform app.append_event('CustomerLinked', 1, c.organization_id, p_user_id,
+      jsonb_build_object('organizationId', c.organization_id, 'customerId', c.id, 'userId', p_user_id,
+                         'via', 'invoice_qr', 'linkedAt', app.customers_iso(v_now)),
+      p_correlation_id, null);
+    return jsonb_build_object('outcome', 'linked', 'organizationId', c.organization_id, 'customerId', c.id, 'contact', null);
+  end if;
+  if c.phone is not null then
+    return jsonb_build_object('outcome', 'verification_required', 'organizationId', c.organization_id, 'customerId', c.id,
+                              'contact', jsonb_build_object('type', 'phone', 'value', c.phone));
+  elsif c.email is not null then
+    return jsonb_build_object('outcome', 'verification_required', 'organizationId', c.organization_id, 'customerId', c.id,
+                              'contact', jsonb_build_object('type', 'email', 'value', c.email::text));
+  end if;
+  raise exception 'LINK_CONTACT_MISSING: %', c.id;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Functions: customer side (the signed-in platform user; auth.uid())
+-- -----------------------------------------------------------------------------
 -- Checks the code. Rejections are returned as values so the attempt counter commits:
 -- {status: rejected, code, attemptsRemaining}. On success every live, unlinked row holding the contact
 -- in any organization is linked and a CustomerLinked event appended per row:
@@ -959,48 +1169,6 @@ begin
   return jsonb_build_object('status', 'linked', 'linked', v_linked);
 end $$;
 
--- Invoice QR: links at once when the row's contact is one the user already verified, otherwise names
--- the contact to verify (returned to the server-side caller only, never to the scanner's screen).
-create or replace function public.customers_link_by_qr(p_customer_id uuid, p_correlation_id text default null) returns jsonb
-language plpgsql security definer set search_path = public as $$
-declare
-  v_user uuid := app.customers_require_user();
-  c public.customers%rowtype;
-  v_now timestamptz := now();
-  v_verified boolean := false;
-begin
-  select * into c from public.customers where id = p_customer_id for update;
-  if c.id is null or c.status <> 'active' or c.deleted_at is not null then
-    raise exception 'CUSTOMER_NOT_FOUND: %', p_customer_id;
-  end if;
-  if c.user_id = v_user then
-    return jsonb_build_object('outcome', 'already_linked', 'organizationId', c.organization_id, 'customerId', c.id, 'contact', null);
-  end if;
-  if c.user_id is not null then raise exception 'CUSTOMER_ALREADY_LINKED: %', c.id; end if;
-  v_verified := (c.phone is not null and exists (
-                   select 1 from public.customer_contacts_verified v
-                    where v.user_id = v_user and v.contact_type = 'phone' and v.contact_value = c.phone))
-             or (c.email is not null and exists (
-                   select 1 from public.customer_contacts_verified v
-                    where v.user_id = v_user and v.contact_type = 'email' and v.contact_value::citext = c.email));
-  if v_verified then
-    update public.customers set user_id = v_user, linked_at = v_now, updated_by = v_user where id = c.id;
-    perform app.append_event('CustomerLinked', 1, c.organization_id, v_user,
-      jsonb_build_object('organizationId', c.organization_id, 'customerId', c.id, 'userId', v_user,
-                         'via', 'invoice_qr', 'linkedAt', app.customers_iso(v_now)),
-      p_correlation_id, null);
-    return jsonb_build_object('outcome', 'linked', 'organizationId', c.organization_id, 'customerId', c.id, 'contact', null);
-  end if;
-  if c.phone is not null then
-    return jsonb_build_object('outcome', 'verification_required', 'organizationId', c.organization_id, 'customerId', c.id,
-                              'contact', jsonb_build_object('type', 'phone', 'value', c.phone));
-  elsif c.email is not null then
-    return jsonb_build_object('outcome', 'verification_required', 'organizationId', c.organization_id, 'customerId', c.id,
-                              'contact', jsonb_build_object('type', 'email', 'value', c.email::text));
-  end if;
-  raise exception 'LINK_CONTACT_MISSING: %', c.id;
-end $$;
-
 -- "My linked businesses": the caller's linked rows joined with the organization (which the caller is
 -- usually not a member of, hence security definer).
 create or replace function public.customers_my_linked_businesses()
@@ -1015,49 +1183,63 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- Grants
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function to anon and
+-- authenticated directly (not through PUBLIC), so each function is revoked from all three and granted
+-- back to exactly the roles meant to call it.
 -- -----------------------------------------------------------------------------
 revoke all on function
   public.customers_create(uuid, uuid, jsonb, text, text),
   public.customers_search(uuid, text, text[], boolean, boolean, boolean, timestamptz, uuid, integer),
   public.customers_find_duplicates(uuid, integer),
   public.customers_upsert_import(uuid, jsonb, text),
-  public.customers_merge(uuid, uuid, uuid[], jsonb, text),
+  public.customers_merge(uuid, uuid, uuid[], jsonb, text, jsonb),
   public.customers_user_ids(uuid[]),
   public.customers_segment_preview(uuid, jsonb, integer),
   public.customers_in_segment(uuid, uuid),
   public.customers_facts(uuid, uuid),
   public.customers_record_sales_fact(uuid, uuid, uuid, text, bigint, char, timestamptz, text),
-  public.customers_contact_exists(text, text),
-  public.customers_start_link(uuid, text, text, text, text, timestamptz, integer),
+  public.customers_start_link(uuid, uuid, text, text, text, text, timestamptz, integer),
+  public.customers_link_by_qr(uuid, uuid, text),
   public.customers_confirm_link(uuid, text, text),
-  public.customers_link_by_qr(uuid, text),
   public.customers_my_linked_businesses()
-from public;
+from public, anon, authenticated;
+-- members (permission checked inside) and the worker
 grant execute on function
   public.customers_create(uuid, uuid, jsonb, text, text),
   public.customers_search(uuid, text, text[], boolean, boolean, boolean, timestamptz, uuid, integer),
   public.customers_find_duplicates(uuid, integer),
   public.customers_upsert_import(uuid, jsonb, text),
-  public.customers_merge(uuid, uuid, uuid[], jsonb, text),
+  public.customers_merge(uuid, uuid, uuid[], jsonb, text, jsonb),
   public.customers_user_ids(uuid[]),
   public.customers_segment_preview(uuid, jsonb, integer),
   public.customers_in_segment(uuid, uuid),
-  public.customers_facts(uuid, uuid),
-  public.customers_contact_exists(text, text),
-  public.customers_start_link(uuid, text, text, text, text, timestamptz, integer),
-  public.customers_confirm_link(uuid, text, text),
-  public.customers_link_by_qr(uuid, text),
-  public.customers_my_linked_businesses()
+  public.customers_facts(uuid, uuid)
 to authenticated, service_role;
-grant execute on function public.customers_record_sales_fact(uuid, uuid, uuid, text, bigint, char, timestamptz, text) to service_role;
+-- the signed-in customer
+grant execute on function
+  public.customers_confirm_link(uuid, text, text),
+  public.customers_my_linked_businesses()
+to authenticated;
+-- server only: the event worker and the application server
+grant execute on function
+  public.customers_record_sales_fact(uuid, uuid, uuid, text, bigint, char, timestamptz, text),
+  public.customers_start_link(uuid, uuid, text, text, text, text, timestamptz, integer),
+  public.customers_link_by_qr(uuid, uuid, text)
+to service_role;
 revoke all on function
   app.customers_require_permission(uuid, text),
   app.customers_require_user(),
+  app.customers_require_worker(),
   app.customers_resolve_merged(uuid, uuid),
   app.customers_resum_stats(uuid, uuid),
-  app.customers_current_stats(uuid, uuid)
-from public;
+  app.customers_current_stats(uuid, uuid),
+  app.customers_guard_insert(),
+  app.customers_protect_columns(),
+  app.customers_single_default_address(),
+  app.customer_segments_guard(),
+  app.customer_segments_validate()
+from public, anon, authenticated;
+revoke all on app.customer_segment_facts from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security
@@ -1069,6 +1251,11 @@ alter table public.customer_invoice_balances enable row level security;
 alter table public.customer_segments enable row level security;
 alter table public.customer_link_verifications enable row level security;
 alter table public.customer_contacts_verified enable row level security;
+
+-- Nothing here is public: anonymous callers get no table privileges at all (Supabase's default
+-- privileges would otherwise hand them every privilege, leaving RLS as the only barrier).
+revoke all on public.customers, public.customer_addresses, public.customer_stats, public.customer_invoice_balances,
+  public.customer_segments, public.customer_link_verifications, public.customer_contacts_verified from anon;
 
 -- customers: members with customer.view read; customer.manage writes; a linked user reads their own row.
 create policy customers_select_members_or_owner on public.customers for select to authenticated
@@ -1097,11 +1284,15 @@ create policy customer_invoice_balances_select_members on public.customer_invoic
   using (app.has_permission(organization_id, 'customer.view'));
 revoke insert, update, delete on public.customer_invoice_balances from authenticated;
 
+-- segments are soft-deleted (deleted_at): rewards and notifications reference them by id and key.
 create policy customer_segments_select_members on public.customer_segments for select to authenticated
   using (app.has_permission(organization_id, 'customer.view'));
-create policy customer_segments_write_managers on public.customer_segments for all to authenticated
+create policy customer_segments_insert_managers on public.customer_segments for insert to authenticated
+  with check (app.has_permission(organization_id, 'customer.manage'));
+create policy customer_segments_update_managers on public.customer_segments for update to authenticated
   using (app.has_permission(organization_id, 'customer.manage'))
   with check (app.has_permission(organization_id, 'customer.manage'));
+revoke delete on public.customer_segments from authenticated;
 
 -- verifications: the owner may read the safe columns; the hash and the full contact never leave; all
 -- writes go through the functions.

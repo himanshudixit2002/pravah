@@ -3,15 +3,19 @@ import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
 import { toCustomerDto } from './dto';
 import { loadCustomer } from './load-customer';
-import { type CustomerDto, type TagCustomerInput } from '../contracts';
+import { parseInput } from './parse-input';
+import { TagCustomerInputSchema, type CustomerDto, type TagCustomerInput } from '../contracts';
 
 /** Adds and/or removes tags in one save. */
 export class TagCustomerUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: TagCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
+  async execute(rawInput: TagCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsed = parseInput(TagCustomerInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const customer = await loadCustomer(this.deps.customers, access.value, asId(input.customerId), {
       active: true,
     });

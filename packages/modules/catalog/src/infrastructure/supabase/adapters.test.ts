@@ -1,11 +1,17 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
-import { Money, unwrapOrThrow, type OrganizationId } from '@pravah/kernel';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  Money,
+  SequentialIdGenerator,
+  unlimitedEntitlements,
+  unwrapOrThrow,
+  type OrganizationId,
+} from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { SupabaseCategoryRepository } from './category-repository';
 import { mapSupabaseError } from './client';
 import { SupabaseCollectionRepository } from './collection-repository';
-import { SupabaseProductRepository } from './product-repository';
+import { PRODUCTS_TABLE, SupabaseProductRepository } from './product-repository';
 import {
   CategoryRowSchema,
   CollectionRowSchema,
@@ -21,6 +27,7 @@ import {
   type ProductRow,
 } from './rows';
 import { SupabaseProductSearch } from './search';
+import { createSupabaseCatalog } from '../factories';
 import { Category } from '../../domain/category';
 import { Collection } from '../../domain/collection';
 import { type Product } from '../../domain/product';
@@ -189,6 +196,24 @@ describe('row mapping', () => {
       variants: { sellingMinor: number; reorderLevelScaled: number | null }[];
     };
     expect(json.variants[0]).toMatchObject({ sellingMinor: 10000, reorderLevelScaled: null });
+  });
+
+  it('returns variants in the canonical axis order although one transaction gave them one timestamp', () => {
+    // drafts M then S: M gets the smaller id, both rows share created_at as catalog_write_variants
+    // writes them in one transaction; ordering by (created_at, id) alone would put M first
+    const product = aProduct({
+      hasVariants: true,
+      optionAxes: [{ name: 'Size', values: ['S', 'M'] }],
+      variants: [
+        aVariantDraft({ sku: 'T-M', options: { Size: 'M' } }),
+        aVariantDraft({ sku: 'T-S', options: { Size: 'S' } }),
+      ],
+    });
+    const row = productRow(product);
+    const reversed = { ...row, product_variants: [...row.product_variants].reverse() };
+    expect(product.snapshot().variants.map((v) => v.sku)).toEqual(['T-S', 'T-M']);
+    expect(toProductProps(row).variants.map((v) => v.sku)).toEqual(['T-S', 'T-M']);
+    expect(toProductProps(reversed).variants.map((v) => v.sku)).toEqual(['T-S', 'T-M']);
   });
 
   it('maps categories and collections and serialises import groups, patches and filters', () => {
@@ -528,7 +553,8 @@ describe('SupabaseProductRepository', () => {
         page: { limit: 1, cursor: page.nextCursor ?? '' },
       }),
     );
-    expect(calls[3]?.args).toMatchObject({ p_cursor: { key: 'masala chai', id: product.id } });
+    // the raw name: the SQL function lowers it with the same lower() it sorts by
+    expect(calls[3]?.args).toMatchObject({ p_cursor: { key: 'Masala Chai', id: product.id } });
     const bad = await repo.list({
       organizationId: ORG,
       filter: {},
@@ -794,5 +820,24 @@ describe('SupabaseProductSearch', () => {
     expect(calls[1]?.args).toEqual({ p_org: ORG, p_code: '890' });
     expect(unwrapOrThrow(await search.lookup(ORG, ' '))).toBeNull();
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('real supabase-js client', () => {
+  it('wires every adapter to a real client without touching the network', () => {
+    const real = createClient('http://127.0.0.1:54321', 'anon-key', {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    expect(typeof real.from(PRODUCTS_TABLE).select('*').eq('id', ORG).maybeSingle).toBe('function');
+    expect(typeof real.rpc('catalog_search', {}).then).toBe('function');
+    const module = createSupabaseCatalog({
+      client: real,
+      ids: new SequentialIdGenerator(),
+      entitlements: unlimitedEntitlements,
+    });
+    expect(module.deps.products).toBeInstanceOf(SupabaseProductRepository);
+    expect(module.deps.categories).toBeInstanceOf(SupabaseCategoryRepository);
+    expect(module.deps.collections).toBeInstanceOf(SupabaseCollectionRepository);
+    expect(module.deps.search).toBeInstanceOf(SupabaseProductSearch);
   });
 });

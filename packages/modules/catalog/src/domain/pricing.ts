@@ -23,8 +23,18 @@ export type PriceField = (typeof PRICE_FIELDS)[number];
 export const PRICE_ROUNDINGS = ['none', 'rupee'] as const;
 export type PriceRounding = (typeof PRICE_ROUNDINGS)[number];
 
+/**
+ * Largest amount in minor units a price may hold: prices travel to the database and back as JSON
+ * numbers, which are exact only up to 2^53 - 1 (the SQL columns carry the same check).
+ */
+export const MAX_PRICE_MINOR_UNITS = BigInt(Number.MAX_SAFE_INTEGER);
+
 function sameCurrency(money: Money | null, currency: string): boolean {
   return money === null || money.currency.code === currency;
+}
+
+function tooLarge(money: Money | null): boolean {
+  return money !== null && money.amount > MAX_PRICE_MINOR_UNITS;
 }
 
 /**
@@ -43,6 +53,13 @@ export function validatePricing(input: Pricing): Result<Pricing> {
   }
   if (input.selling.isNegative() || input.mrp?.isNegative() || input.cost?.isNegative()) {
     return err(CatalogErrors.InvalidPricing({ reason: 'negative price' }));
+  }
+  if (
+    [input.selling, input.mrp, input.cost, ...input.wholesaleTiers.map((t) => t.price)].some(
+      tooLarge,
+    )
+  ) {
+    return err(CatalogErrors.InvalidPricing({ reason: 'amount too large' }));
   }
   if (input.mrp !== null && input.selling.greaterThan(input.mrp)) {
     return err(

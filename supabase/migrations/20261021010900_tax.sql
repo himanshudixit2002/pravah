@@ -90,8 +90,9 @@ create table public.gst_ledger (
   constraint gst_ledger_document_unique unique (document_type, document_id)
 );
 comment on table public.gst_ledger is 'One row per sales or purchase document with its GST heads. Financial: never deleted, voids set reversed_by.';
--- explain: every return is "all rows of one organization in one period", ordered by date then number
-create index gst_ledger_organization_id_period_idx on public.gst_ledger (organization_id, period, occurred_at, document_number);
+-- explain: every return reads "all rows of one organization in one period", paged by id (keyset) because
+-- PostgREST caps a response at max_rows; the builders sort by date and number in memory
+create index gst_ledger_organization_id_period_id_idx on public.gst_ledger (organization_id, period, id);
 select app.add_standard_triggers('public.gst_ledger');
 
 -- -----------------------------------------------------------------------------
@@ -702,7 +703,13 @@ alter table public.hsn_master enable row level security;
 alter table public.gst_rate_schedule enable row level security;
 alter table public.gst_ledger enable row level security;
 
-grant select on public.hsn_master, public.gst_rate_schedule to anon;
+-- Reference data is public, who edited it is not: anonymous readers get the reference columns only
+-- (created_by / updated_by hold platform staff user ids).
+revoke all on public.hsn_master, public.gst_rate_schedule from anon;
+grant select (code, description, default_rate_bp, default_cess_bp, is_service, chapter)
+  on public.hsn_master to anon;
+grant select (id, hsn_sac, rate_bp, cess_bp, effective_from, effective_to, description, is_service)
+  on public.gst_rate_schedule to anon;
 create policy hsn_master_select_all on public.hsn_master for select to anon, authenticated using (true);
 create policy hsn_master_write_platform_admins on public.hsn_master for all to authenticated
   using (app.is_platform_admin()) with check (app.is_platform_admin());
@@ -713,19 +720,26 @@ create policy gst_rate_schedule_write_platform_admins on public.gst_rate_schedul
 -- Report viewers and accountants read their organization's ledger; only the worker writes it.
 create policy gst_ledger_select_report_viewers on public.gst_ledger for select to authenticated
   using (app.has_permission(organization_id, 'report.view') or app.has_permission(organization_id, 'ledger.view'));
-revoke insert, update, delete on public.gst_ledger from authenticated, anon;
+revoke insert, update, delete on public.gst_ledger from authenticated;
+revoke all on public.gst_ledger from anon;
 
 -- -----------------------------------------------------------------------------
 -- Functions: public reference lookups (anon, authenticated)
 -- -----------------------------------------------------------------------------
 
 -- The rate for a product code on a date: among entries effective that day whose code prefixes the
--- product code, the longest code wins (ties: the later start). Null when nothing matches.
+-- product code, the longest code wins (ties: the later start). Null when nothing matches. Every prefix
+-- of the code (2 to 8 digits) is an equality probe on (hsn_sac, effective_from); only the public
+-- columns leave the function because anonymous callers use it.
 create or replace function public.tax_rate_for(p_hsn_sac text, p_on date default current_date) returns jsonb
 language sql stable security definer set search_path = public as $$
-  select to_jsonb(r)
-    from public.gst_rate_schedule r
-   where regexp_replace(coalesce(p_hsn_sac, ''), '\s+', '', 'g') like r.hsn_sac || '%'
+  with code as (select regexp_replace(coalesce(p_hsn_sac, ''), '\s+', '', 'g') as v)
+  select jsonb_build_object(
+           'id', r.id, 'hsn_sac', r.hsn_sac, 'rate_bp', r.rate_bp, 'cess_bp', r.cess_bp,
+           'effective_from', r.effective_from, 'effective_to', r.effective_to,
+           'description', r.description, 'is_service', r.is_service)
+    from public.gst_rate_schedule r, code
+   where r.hsn_sac in (select left(code.v, n) from generate_series(2, least(length(code.v), 8)) n)
      and r.effective_from <= p_on
      and (r.effective_to is null or r.effective_to >= p_on)
    order by length(r.hsn_sac) desc, r.effective_from desc
@@ -733,10 +747,19 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- Type-ahead over the master: digits match codes (exact, prefix, contained); words match descriptions
--- (every word present ranks above partial matches, shorter descriptions first).
+-- (every word present ranks above partial matches, shorter descriptions first). Returns the public
+-- columns only (anonymous callers).
 create or replace function public.tax_suggest_hsn(p_query text, p_limit integer default 10)
-returns setof public.hsn_master
+returns table (
+  code text,
+  description text,
+  default_rate_bp integer,
+  default_cess_bp integer,
+  is_service boolean,
+  chapter char(2)
+)
 language plpgsql stable security definer set search_path = public as $$
+#variable_conflict use_column
 declare
   v_q text := lower(btrim(coalesce(p_query, '')));
   v_digits text;
@@ -749,7 +772,7 @@ begin
   v_digits := regexp_replace(v_q, '\s+', '', 'g');
   if v_digits ~ '^[0-9]+$' then
     return query
-      select h.*
+      select h.code, h.description, h.default_rate_bp, h.default_cess_bp, h.is_service, h.chapter
         from public.hsn_master h
        where h.code = v_digits
           or h.code like v_digits || '%'
@@ -770,7 +793,7 @@ begin
     return;
   end if;
   return query
-    select h.*
+    select h.code, h.description, h.default_rate_bp, h.default_cess_bp, h.is_service, h.chapter
       from public.hsn_master h
      where exists (select 1 from unnest(v_words) w where lower(h.description) like '%' || w || '%')
      order by (select bool_and(lower(h.description) like '%' || w || '%') from unnest(v_words) w) desc,
@@ -779,6 +802,7 @@ begin
      limit v_limit;
 end $$;
 
+-- Public lookups are meant for everyone, anonymous visitors included.
 revoke all on function public.tax_rate_for(text, date), public.tax_suggest_hsn(text, integer) from public;
 grant execute on function public.tax_rate_for(text, date), public.tax_suggest_hsn(text, integer)
   to anon, authenticated, service_role;
@@ -842,21 +866,64 @@ begin
   return to_jsonb(v_row);
 end $$;
 
-revoke all on function public.tax_admin_upsert_rate(uuid, text, integer, integer, date, date, text, boolean) from public;
-grant execute on function public.tax_admin_upsert_rate(uuid, text, integer, integer, date, date, text, boolean)
-  to authenticated, service_role;
+-- Publishes a batch of entries in one transaction, in order: either every entry lands or none does,
+-- so a rate notification is never half applied. Returns the saved rows as a jsonb array.
+create or replace function public.tax_admin_upsert_rates(p_entries jsonb, p_close_previous boolean default true)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_entry jsonb;
+  v_saved jsonb := '[]'::jsonb;
+begin
+  if not app.is_platform_admin() then
+    raise exception 'FORBIDDEN: platform admin only' using errcode = '42501';
+  end if;
+  if p_entries is null or jsonb_typeof(p_entries) <> 'array' or jsonb_array_length(p_entries) not between 1 and 500 then
+    raise exception 'VALIDATION_FAILED: entries must be an array of 1 to 500 rates';
+  end if;
+  for v_entry in select e from jsonb_array_elements(p_entries) e loop
+    v_saved := v_saved || jsonb_build_array(public.tax_admin_upsert_rate(
+      (v_entry ->> 'id')::uuid,
+      v_entry ->> 'hsn_sac',
+      (v_entry ->> 'rate_bp')::integer,
+      coalesce((v_entry ->> 'cess_bp')::integer, 0),
+      (v_entry ->> 'effective_from')::date,
+      (v_entry ->> 'effective_to')::date,
+      v_entry ->> 'description',
+      coalesce(p_close_previous, true)));
+  end loop;
+  return v_saved;
+end $$;
+
+-- Supabase grants EXECUTE on new functions to anon and authenticated through default privileges;
+-- `revoke ... from public` does not undo those per-role grants, so they are revoked by name.
+revoke all on function
+  public.tax_admin_upsert_rate(uuid, text, integer, integer, date, date, text, boolean),
+  public.tax_admin_upsert_rates(jsonb, boolean)
+from public, anon;
+grant execute on function
+  public.tax_admin_upsert_rate(uuid, text, integer, integer, date, date, text, boolean),
+  public.tax_admin_upsert_rates(jsonb, boolean)
+to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- Functions: worker side (service role)
 -- -----------------------------------------------------------------------------
+-- The grants below are the first line of defence; each function also refuses API roles in its body,
+-- in case a grant ever leaks (Supabase default privileges). An empty role is a direct database
+-- connection (migrations, cron, tests).
 
 -- One document in, one row out. Replays replace the amounts, keep the first id and never clear a
 -- reversal that already happened (a redelivered issue after a void must not resurrect the invoice).
+-- A document id already filed under another organization is refused rather than overwritten.
 create or replace function public.tax_ledger_upsert(p_entry jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   v_row public.gst_ledger%rowtype;
 begin
+  if coalesce(auth.role(), '') not in ('service_role', '') then
+    raise exception 'FORBIDDEN: the GST ledger is written by the event worker only' using errcode = '42501';
+  end if;
   if p_entry is null or p_entry ->> 'organization_id' is null or p_entry ->> 'document_id' is null then
     raise exception 'VALIDATION_FAILED: organization_id and document_id are required';
   end if;
@@ -910,21 +977,51 @@ begin
         hsn_lines = excluded.hsn_lines,
         reversed_by = coalesce(public.gst_ledger.reversed_by, excluded.reversed_by),
         reversed_at = coalesce(public.gst_ledger.reversed_at, excluded.reversed_at)
+    where public.gst_ledger.organization_id = excluded.organization_id
   returning * into v_row;
+  if not found then
+    raise exception 'CONFLICT: % % is recorded for another organization',
+      p_entry ->> 'document_type', p_entry ->> 'document_id';
+  end if;
   return to_jsonb(v_row);
 end $$;
 
--- Marks a document voided. True when a row changed; false when none exists or it was already reversed.
+-- Marks a document voided. When the void arrives before the document (out-of-order delivery, or the
+-- issue handler still retrying), a reversed placeholder holds the void in the void's period; the
+-- document's later upsert fills in the amounts and keeps reversed_by, so a voided invoice never
+-- reaches a return. True when this call reversed the document; false when it was already reversed
+-- or the document belongs to another organization.
 create or replace function public.tax_ledger_reverse(
   p_organization_id uuid,
   p_document_type text,
   p_document_id uuid,
-  p_reversed_by uuid
+  p_reversed_by uuid,
+  p_period text,
+  p_occurred_at timestamptz,
+  p_currency text default 'INR'
 ) returns boolean
 language plpgsql security definer set search_path = public as $$
 declare
   v_count integer;
 begin
+  if coalesce(auth.role(), '') not in ('service_role', '') then
+    raise exception 'FORBIDDEN: the GST ledger is written by the event worker only' using errcode = '42501';
+  end if;
+  if p_organization_id is null or p_document_type is null or p_document_id is null or p_reversed_by is null
+     or p_period is null or p_occurred_at is null then
+    raise exception 'VALIDATION_FAILED: organization, document, reversing event, period and date are required';
+  end if;
+  insert into public.gst_ledger (
+    id, organization_id, period, document_type, document_id, document_number, supply_category,
+    taxable_minor, total_minor, currency, occurred_at, reversed_by, reversed_at)
+  values (
+    p_reversed_by, p_organization_id, p_period, p_document_type, p_document_id, p_document_id::text, 'exempt',
+    0, 0, coalesce(p_currency, 'INR'), p_occurred_at, p_reversed_by, now())
+  on conflict do nothing;
+  get diagnostics v_count = row_count;
+  if v_count > 0 then
+    return true;
+  end if;
   update public.gst_ledger
      set reversed_by = p_reversed_by, reversed_at = now()
    where organization_id = p_organization_id
@@ -942,6 +1039,9 @@ declare
   v_table text := case p_kind when 'customer' then 'public.customers' when 'vendor' then 'public.vendors' else null end;
   v_gstin text;
 begin
+  if coalesce(auth.role(), '') not in ('service_role', '') then
+    raise exception 'FORBIDDEN: counterparty GSTINs are read by the event worker only' using errcode = '42501';
+  end if;
   if v_table is null then
     raise exception 'VALIDATION_FAILED: kind must be customer or vendor';
   end if;
@@ -959,11 +1059,11 @@ end $$;
 
 revoke all on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
   public.tax_counterparty_gstin(uuid, text, uuid)
-from public;
+from public, anon, authenticated;
 grant execute on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
   public.tax_counterparty_gstin(uuid, text, uuid)
 to service_role;

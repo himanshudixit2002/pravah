@@ -14,6 +14,8 @@ export const FileDtoSchema = z.object({
   bucket: StorageBucketSchema,
   path: z.string(),
   contentType: z.string(),
+  /** Display name supplied at upload time, when the client sent one. */
+  fileName: z.string().nullable(),
   sizeBytes: z.number().int().nonnegative(),
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),

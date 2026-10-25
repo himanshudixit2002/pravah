@@ -43,11 +43,15 @@ describe('StoredFile', () => {
       ownerId: WELL_KNOWN.organizationA,
       ownerUserId: null,
       sizeBytes: 500,
+      fileName: null,
       version: 1,
       createdBy: WELL_KNOWN.ownerA,
+      updatedBy: WELL_KNOWN.ownerA,
       deletedAt: null,
     });
     expect(file.isImage).toBe(true);
+    const named = unwrapOrThrow(StoredFile.create(input({ fileName: 'chai.png' })));
+    expect(named.snapshot().fileName).toBe('chai.png');
     expect(file.isReady).toBe(false);
     expect(file.isPubliclyReadable).toBe(false);
     expect(file.ref).toEqual({ bucket: 'public-media', path: input().path });
@@ -135,6 +139,7 @@ describe('StoredFile', () => {
       height: 50,
       checksum: 'abc',
       updatedAt: META.occurredAt,
+      updatedBy: META.actorId,
     });
     expect(file.isReady).toBe(true);
     expect(file.isPubliclyReadable).toBe(true);
@@ -172,27 +177,42 @@ describe('StoredFile', () => {
     unwrapOrThrow(pdf.finalize({ sizeBytes: 9, width: 10, height: 10 }, META));
     expect(pdf.snapshot()).toMatchObject({ width: null, height: null, checksum: null });
     const image = unwrapOrThrow(StoredFile.create(input()));
-    unwrapOrThrow(image.finalize({ sizeBytes: 0, width: -1, height: 0.5 }, META));
-    expect(image.snapshot()).toMatchObject({ width: null, height: null, sizeBytes: 0 });
-    const bad = unwrapOrThrow(StoredFile.create(input()));
-    const result = bad.finalize({ sizeBytes: -1 }, META);
-    expect(!result.ok && result.error.code).toBe('VALIDATION_FAILED');
-    expect(bad.status).toBe('pending');
+    unwrapOrThrow(image.finalize({ sizeBytes: 7, width: -1, height: 0.5 }, META));
+    expect(image.snapshot()).toMatchObject({ width: null, height: null, sizeBytes: 7 });
+    for (const sizeBytes of [-1, 0, 1.5]) {
+      const bad = unwrapOrThrow(StoredFile.create(input()));
+      const result = bad.finalize({ sizeBytes }, META);
+      expect(!result.ok && result.error.code).toBe('VALIDATION_FAILED');
+      if (!result.ok)
+        expect(result.error.details).toEqual({ field: 'sizeBytes', value: sizeBytes });
+      expect(bad.status).toBe('pending');
+      expect(bad.pullEvents()).toEqual([]);
+    }
   });
 
-  it('attaches to an owner and soft-deletes, both guarded by state', () => {
+  it('attaches to an owner and soft-deletes, both guarded by state and recording the actor', () => {
     const file = unwrapOrThrow(StoredFile.create(input()));
     const later = new Date('2026-04-02T00:00:00.000Z');
-    unwrapOrThrow(file.attachTo({ ownerType: 'product', ownerId: 'p-9' }, later));
+    unwrapOrThrow(
+      file.attachTo({ ownerType: 'product', ownerId: 'p-9' }, later, WELL_KNOWN.ownerB),
+    );
     expect(file.snapshot()).toMatchObject({
       ownerType: 'product',
       ownerId: 'p-9',
       updatedAt: later,
+      updatedBy: WELL_KNOWN.ownerB,
     });
+    // A worker without a user leaves the last known actor in place.
+    unwrapOrThrow(file.attachTo({ ownerType: 'product', ownerId: 'p-10' }, later, null));
+    expect(file.snapshot().updatedBy).toBe(WELL_KNOWN.ownerB);
     const bad = file.attachTo({ ownerType: 'BAD', ownerId: 'p' }, later);
     expect(!bad.ok && bad.error.code).toBe('FILE_INVALID_OWNER');
-    unwrapOrThrow(file.markDeleted(later));
-    expect(file.snapshot()).toMatchObject({ status: 'deleted', deletedAt: later });
+    unwrapOrThrow(file.markDeleted(later, WELL_KNOWN.ownerA));
+    expect(file.snapshot()).toMatchObject({
+      status: 'deleted',
+      deletedAt: later,
+      updatedBy: WELL_KNOWN.ownerA,
+    });
     expect(file.isPubliclyReadable).toBe(false);
     const attachDeleted = file.attachTo({ ownerType: 'product', ownerId: 'p' }, later);
     expect(!attachDeleted.ok && attachDeleted.error.code).toBe('INVALID_STATE_TRANSITION');

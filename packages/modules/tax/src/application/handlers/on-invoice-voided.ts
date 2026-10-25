@@ -1,12 +1,14 @@
 import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
 import { documentRef } from '../../domain/gst-ledger';
-import { HANDLER_PREFIX, type HandlerDeps } from './support';
+import { TaxPeriod } from '../../domain/tax-period';
+import { HANDLER_PREFIX, LEDGER_CURRENCY, type HandlerDeps } from './support';
 
 /**
- * A voided invoice leaves the returns but stays in the ledger for audit. When the void arrives before
- * the issue (out-of-order delivery) there is nothing to mark; the row simply never counts because the
- * issue handler replays idempotently and the reversal is re-applied by a later redelivery.
+ * A voided invoice leaves the returns but stays in the ledger for audit. Delivery is not ordered: when
+ * the void arrives before the issue (the issue handler may still be retrying), the repository parks a
+ * reversed placeholder and the issue, when it lands, keeps that reversal. Acknowledging the void
+ * without recording it would let the invoice into the return.
  */
 export function createInvoiceVoidedHandler(deps: HandlerDeps) {
   return defineHandler({
@@ -17,11 +19,17 @@ export function createInvoiceVoidedHandler(deps: HandlerDeps) {
       const reversed = await deps.ledger.reverse(
         asId<'OrganizationId'>(p.organizationId),
         documentRef('invoice', p.invoiceId),
-        event.id,
+        {
+          reversedBy: event.id,
+          occurredAt: new Date(p.voidedAt),
+          period: TaxPeriod.fromIso(p.voidedAt, deps.timeZone),
+          // A placeholder carries no amounts; the invoice's own upsert sets the real currency.
+          currency: LEDGER_CURRENCY,
+        },
       );
       if (!reversed.ok) return reversed;
       if (!reversed.value) {
-        context.logger.info('tax: void for an invoice without a ledger row', {
+        context.logger.info('tax: invoice already voided or recorded for another organization', {
           invoiceId: p.invoiceId,
         });
       }

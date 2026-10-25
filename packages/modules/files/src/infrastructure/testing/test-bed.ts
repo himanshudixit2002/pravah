@@ -146,11 +146,13 @@ export function withRepositoryOverrides(
   return {
     insert: (file) => base.insert(file),
     findById: (id) => base.findById(id),
+    findPublicRef: (id) => base.findPublicRef(id),
     finalize: (file) => base.finalize(file),
     save: (file) => base.save(file),
     listForOwner: (query) => base.listForOwner(query),
     quotaUsed: (organizationId) => base.quotaUsed(organizationId),
     listDeletedBefore: (cutoff, limit) => base.listDeletedBefore(cutoff, limit),
+    listPendingBefore: (cutoff, limit) => base.listPendingBefore(cutoff, limit),
     remove: (ids) => base.remove(ids),
     ...overrides,
   };

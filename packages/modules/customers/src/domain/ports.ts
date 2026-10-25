@@ -210,14 +210,18 @@ export interface LinkedBusiness {
 /**
  * Port over `customer_link_verifications` and `customer_contacts_verified`. Starting and confirming are
  * SQL functions in Supabase: the rate limit, the attempt counter and the cross-organization linking must
- * each be atomic.
+ * each be atomic. `start` and `linkByQr` take the user id from the application server, never from the
+ * caller's session (ADR-0074): whoever stores the hash knows the code.
  */
 export interface LinkVerificationRepository {
-  /** `CustomerErrors.LinkRateLimited` when the user started too many in the window. */
+  /**
+   * Stores the verification (expiry capped at `OTP_TTL_SECONDS`, attempts at `MAX_OTP_ATTEMPTS`).
+   * `CustomerErrors.LinkRateLimited` when the user started too many in the window;
+   * `CustomerErrors.LinkNoMatch` when no organization recorded the contact on a live row. A no-match
+   * start still counts toward the rate limit (stored exhausted), so probing for contacts stays bounded.
+   */
   start(verification: LinkVerificationProps): AsyncResult<LinkVerificationView>;
   findById(id: LinkVerificationId): AsyncResult<LinkVerificationView | null>;
-  /** True when any organization recorded the contact on a live customer row. */
-  contactExists(contact: Contact): AsyncResult<boolean>;
   /** Checks the code, consumes an attempt on a wrong one, links every matching row and appends events. */
   confirm(
     id: LinkVerificationId,

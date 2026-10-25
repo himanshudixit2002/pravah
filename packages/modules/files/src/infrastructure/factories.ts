@@ -104,7 +104,19 @@ export function createInMemoryFiles(options: InMemoryFilesOptions = {}): InMemor
 }
 
 export interface SupabaseFilesOptions {
-  readonly client: SupabaseClient;
+  /**
+   * Service-role client, server-only, shared by every request. Signs upload and download URLs, reads
+   * object metadata and deletes bytes. It must be the service role: `private-docs` has no read policy,
+   * so a user-scoped client can neither sign its download URLs nor read its objects' metadata.
+   */
+  readonly storageClient: SupabaseClient;
+  /**
+   * Client for `files` rows and the files RPCs. In request handlers this is the caller's session (user
+   * JWT, or the anon key for visitors), so Row Level Security and `files_finalize` check every row the
+   * use cases touch, as they check the permission first. Only workers (the purge job) pass the
+   * service-role client here.
+   */
+  readonly dbClient: SupabaseClient;
   readonly ids: IdGenerator;
   readonly clock?: Clock | undefined;
   readonly quota?: StorageQuotaPolicy | undefined;
@@ -113,15 +125,16 @@ export interface SupabaseFilesOptions {
 }
 
 /**
- * Production wiring over one supabase-js client. Server-side callers (server actions, edge functions)
- * pass a service-role client for signed URLs on private buckets and an RLS client for row access; both
- * go through the same adapters, so pick the client per composition root.
+ * Production wiring. Bytes and rows deliberately use different clients (ADR-0121): storage needs the
+ * service role, rows need the caller's identity. Request handlers build the module per request with the
+ * shared service-role `storageClient` and that request's `dbClient`; workers pass the service-role
+ * client as both.
  */
 export function createSupabaseFiles(options: SupabaseFilesOptions): FilesModule {
   const clock = options.clock ?? systemClock;
   return createFilesModule({
-    storage: new SupabaseFileStorage(options.client, clock),
-    repository: new SupabaseFileRepository(options.client),
+    storage: new SupabaseFileStorage(options.storageClient, clock),
+    repository: new SupabaseFileRepository(options.dbClient),
     ids: options.ids,
     quota: options.quota,
     metadataStripper: options.metadataStripper,

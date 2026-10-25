@@ -1,5 +1,6 @@
 import { Money } from '@pravah/kernel';
 import { isReversed, type GstLedgerEntry } from './gst-ledger';
+import { settleGstLiability, type HeadSettlement } from './gst-set-off';
 import { addHeads, subtractHeads, sumHeads, taxOf, zeroHeads, type TaxHeads } from './tax-heads';
 import { type TaxPeriod } from './tax-period';
 
@@ -12,7 +13,10 @@ export interface Gstr3bOutward {
   readonly nilExempt: TaxHeads;
   /** 3.1(d): inward supplies liable to reverse charge, payable by this business. */
   readonly inwardReverseCharge: TaxHeads;
-  /** 3.1(e): non-GST outward supplies; not distinguishable from exempt in the events, so zero. */
+  /**
+   * 3.1(e): non-GST outward supplies. TODO(later-non-gst-lines): the events carry no per-line supply
+   * type, so non-GST value reports under 3.1(c) with exempt supplies until they do.
+   */
   readonly nonGst: TaxHeads;
 }
 
@@ -21,19 +25,13 @@ export interface Gstr3bItc {
   readonly inwardReverseCharge: TaxHeads;
   /** 4(A)(5): all other ITC. */
   readonly allOther: TaxHeads;
-  /** 4(B): reversals; nothing reverses automatically yet. */
+  /** 4(B): reversals. TODO(later-itc-reversal): rules 42/43 and section 17(5) reversals; zero today. */
   readonly reversed: TaxHeads;
   readonly net: TaxHeads;
 }
 
-export interface Gstr3bHeadPayable {
-  readonly output: Money;
-  readonly itc: Money;
-  /** Output minus ITC within the head, floored at zero. */
-  readonly netPayable: Money;
-  /** ITC left over within the head after set-off. */
-  readonly carriedForward: Money;
-}
+/** One head after the statutory set-off (see `settleGstLiability`). */
+export type Gstr3bHeadPayable = HeadSettlement;
 
 export interface Gstr3bPayable {
   readonly igst: Gstr3bHeadPayable;
@@ -60,21 +58,10 @@ function signed(entry: GstLedgerEntry, heads: TaxHeads, into: TaxHeads): TaxHead
   return entry.documentType === 'credit_note' ? subtractHeads(into, heads) : addHeads(into, heads);
 }
 
-function headPayable(output: Money, itc: Money): Gstr3bHeadPayable {
-  const net = output.subtract(itc);
-  const zero = Money.zero(output.currency);
-  return {
-    output,
-    itc,
-    netPayable: net.isNegative() ? zero : net,
-    carriedForward: net.isNegative() ? net.negate() : zero,
-  };
-}
-
 /**
  * GSTR-3B for one period. Outward supplies come from invoices net of credit notes; ITC from vendor
- * bills. Set-off is per head without cross-utilisation (IGST credit against CGST/SGST is a filing-time
- * choice the accountant makes); reverse-charge liability is shown as output and, in the same period, as ITC.
+ * bills. Credit is set off in the statutory order, IGST credit across heads first (section 49(5), rule
+ * 88A); reverse-charge liability is shown as output and, in the same period, as ITC.
  */
 export function buildGstr3bSummary(
   period: TaxPeriod,
@@ -121,12 +108,7 @@ export function buildGstr3bSummary(
     outward: { taxable, zeroRated, nilExempt, inwardReverseCharge: inwardRcm, nonGst: zero },
     itc: { inwardReverseCharge: inwardRcm, allOther: itcOther, reversed: zero, net: itcNet },
     exemptInward,
-    payable: {
-      igst: headPayable(output.igst, itcNet.igst),
-      cgst: headPayable(output.cgst, itcNet.cgst),
-      sgst: headPayable(output.sgst, itcNet.sgst),
-      cess: headPayable(output.cess, itcNet.cess),
-    },
+    payable: settleGstLiability(output, itcNet),
     counts: { invoices, creditNotes, vendorBills },
   };
 }

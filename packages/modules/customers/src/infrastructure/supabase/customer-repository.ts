@@ -218,6 +218,7 @@ export class SupabaseCustomerRepository implements CustomerRepository {
       p_losers: plan.loserIds,
       p_profile: profileToJson(plan.profile),
       p_correlation_id: meta.correlationId ?? null,
+      p_expected_versions: plan.expectedVersions,
     });
     if (error) return failed(error);
     const row = parseRow(CustomerRowSchema, data);

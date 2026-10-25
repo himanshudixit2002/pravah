@@ -2,7 +2,7 @@ import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
 import { documentRef } from '../../domain/gst-ledger';
 import { ledgerEntryFromCreditNoteIssued } from '../../domain/ledger-from-events';
-import { HANDLER_PREFIX, type HandlerDeps } from './support';
+import { HANDLER_PREFIX, requireLedgerCurrency, type HandlerDeps } from './support';
 
 /** Credit notes reduce output tax; they inherit place of supply and section from the invoice's row. */
 export function createCreditNoteIssuedHandler(deps: HandlerDeps) {
@@ -11,6 +11,8 @@ export function createCreditNoteIssuedHandler(deps: HandlerDeps) {
     event: 'CreditNoteIssued',
     async handle(event) {
       const p = event.payload;
+      const currency = requireLedgerCurrency(p.total.currency, p.creditNoteId);
+      if (!currency.ok) return currency;
       const organizationId = asId<'OrganizationId'>(p.organizationId);
       const original = await deps.ledger.findByDocument(
         organizationId,

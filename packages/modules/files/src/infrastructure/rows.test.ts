@@ -8,6 +8,8 @@ import {
   fileToUpdateRow,
   parseFileRow,
   parseFileRows,
+  parsePublicFileRef,
+  parseRawFileRows,
   rowToFile,
 } from './rows';
 
@@ -18,6 +20,7 @@ const row = {
   bucket: 'public-media',
   path: 'a/b/c.png',
   content_type: 'image/png',
+  file_name: 'Logo final.png',
   size_bytes: '1234',
   width: 10,
   height: null,
@@ -31,6 +34,7 @@ const row = {
   created_at: '2026-04-01T09:00:00.123456+00:00',
   updated_at: '2026-04-01T09:30:00+00:00',
   created_by: WELL_KNOWN.ownerA,
+  updated_by: WELL_KNOWN.ownerB,
   deleted_at: null,
   extra_column: 'ignored',
 };
@@ -48,7 +52,9 @@ describe('rows', () => {
       width: 10,
       height: null,
       version: 3,
+      fileName: 'Logo final.png',
       createdBy: WELL_KNOWN.ownerA,
+      updatedBy: WELL_KNOWN.ownerB,
       deletedAt: null,
     });
     expect(file.snapshot().createdAt.toISOString()).toBe('2026-04-01T09:00:00.123Z');
@@ -59,10 +65,12 @@ describe('rows', () => {
         status: 'deleted',
         deleted_at: '2026-05-01T00:00:00Z',
         created_by: null,
+        updated_by: null,
+        file_name: null,
       }),
     );
     expect(deleted.snapshot().deletedAt?.toISOString()).toBe('2026-05-01T00:00:00.000Z');
-    expect(deleted.snapshot().createdBy).toBeNull();
+    expect(deleted.snapshot()).toMatchObject({ createdBy: null, updatedBy: null, fileName: null });
   });
 
   it('reports malformed rows as Unexpected with the issues', () => {
@@ -78,6 +86,40 @@ describe('rows', () => {
     expect(!notArray.ok && notArray.error.code).toBe('UNEXPECTED');
     const good = parseFileRows([row]);
     expect(good.ok && good.value).toHaveLength(1);
+    // Timestamps must be real ISO 8601 instants; keyset cursors are built from them.
+    for (const created_at of ['yesterday', '2026-04-01 09:00:00+00', '']) {
+      const badTime = parseFileRow({ ...row, created_at });
+      expect(!badTime.ok && badTime.error.code).toBe('UNEXPECTED');
+    }
+    const raw = parseRawFileRows([row]);
+    expect(raw.ok && raw.value[0]?.created_at).toBe('2026-04-01T09:00:00.123456+00:00');
+    expect(parseRawFileRows([{ ...row, id: 'nope' }]).ok).toBe(false);
+  });
+
+  it('parses the public lookup into public fields only', () => {
+    expect(parsePublicFileRef(null)).toEqual({ ok: true, value: null });
+    expect(parsePublicFileRef(undefined)).toEqual({ ok: true, value: null });
+    const parsed = parsePublicFileRef({
+      id: row.id,
+      bucket: 'public-media',
+      path: 'a/b/c.png',
+      content_type: 'image/png',
+      width: 10,
+      height: null,
+      organization_id: WELL_KNOWN.organizationA,
+    });
+    expect(parsed).toEqual({
+      ok: true,
+      value: {
+        id: row.id,
+        ref: { bucket: 'public-media', path: 'a/b/c.png' },
+        contentType: 'image/png',
+        width: 10,
+        height: null,
+      },
+    });
+    const bad = parsePublicFileRef({ id: row.id, bucket: 'public-media' });
+    expect(!bad.ok && bad.error.code).toBe('UNEXPECTED');
   });
 
   it('maps files to insert and update rows', () => {
@@ -98,14 +140,20 @@ describe('rows', () => {
       owner_type: 'product',
       owner_id: 'p',
       checksum: null,
+      file_name: null,
       created_by: WELL_KNOWN.ownerA,
+      updated_by: WELL_KNOWN.ownerA,
     });
-    unwrapOrThrow(file.markDeleted(new Date('2026-04-02T00:00:00.000Z')));
+    const named = pendingFile({ fileName: 'Menu.png' });
+    expect(fileToInsertRow(named).file_name).toBe('Menu.png');
+    unwrapOrThrow(file.markDeleted(new Date('2026-04-02T00:00:00.000Z'), WELL_KNOWN.ownerB));
+    // `updated_by` travels with every save: the database only fills it when it is left null.
     expect(fileToUpdateRow(file)).toEqual({
       status: 'deleted',
       owner_type: 'product',
       owner_id: 'p',
       deleted_at: '2026-04-02T00:00:00.000Z',
+      updated_by: WELL_KNOWN.ownerB,
     });
   });
 });

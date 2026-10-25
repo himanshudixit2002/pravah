@@ -14,11 +14,13 @@ export interface SupabaseFilter extends PromiseLike<SupabaseResponse> {
   select(columns?: string): SupabaseFilter;
   eq(column: string, value: unknown): SupabaseFilter;
   in(column: string, values: readonly unknown[]): SupabaseFilter;
+  gt(column: string, value: unknown): SupabaseFilter;
   lte(column: string, value: unknown): SupabaseFilter;
   like(column: string, pattern: string): SupabaseFilter;
   /** PostgREST `or` syntax, used for "effective_to is null or effective_to >= date". */
   or(filters: string): SupabaseFilter;
   order(column: string, options?: { ascending?: boolean }): SupabaseFilter;
+  limit(count: number): SupabaseFilter;
   maybeSingle(): PromiseLike<SupabaseResponse>;
 }
 
@@ -52,6 +54,7 @@ export const FUNCTIONS = {
   rateFor: 'tax_rate_for',
   suggestHsn: 'tax_suggest_hsn',
   adminUpsertRate: 'tax_admin_upsert_rate',
+  adminUpsertRates: 'tax_admin_upsert_rates',
   ledgerUpsert: 'tax_ledger_upsert',
   ledgerReverse: 'tax_ledger_reverse',
   counterpartyGstin: 'tax_counterparty_gstin',

@@ -42,14 +42,20 @@ export interface InMemoryCustomerRepositoryDeps {
   readonly clock: Clock;
 }
 
-/** The search box matches names (substring or trigram), phone digits and email substrings. */
+/** Only a query that looks like a phone number (digits, +, spaces, dashes, brackets) searches phones. */
+const PHONE_QUERY = /^[0-9+\s\-()]+$/;
+
+/**
+ * The search box matches names (substring or trigram), phone digits and email substrings, as
+ * `customers_search` does.
+ */
 export function matchesSearch(customer: CustomerProps, search: string): boolean {
   const q = search.trim().toLowerCase();
   if (q.length === 0) return true;
   const name = customer.displayName.toLowerCase();
   if (name.includes(q) || trigramSimilarity(name, q) >= SEARCH_SIMILARITY) return true;
-  const digits = q.replace(/[\s\-()]/g, '');
-  if (digits.length > 0 && customer.phone?.includes(digits)) return true;
+  const digits = q.replace(/[^0-9+]/g, '');
+  if (PHONE_QUERY.test(q) && /[0-9]/.test(digits) && customer.phone?.includes(digits)) return true;
   return customer.email?.includes(q) ?? false;
 }
 
@@ -245,7 +251,8 @@ export class InMemoryCustomerRepository implements CustomerRepository {
     if (survivor === null) return err(CustomerErrors.NotFound({ customerId: plan.survivorId }));
     if (!isLiveCustomer(survivor)) return invalid('survivor is not active');
     const losers: CustomerProps[] = [];
-    for (const id of plan.loserIds) {
+    for (const id of new Set(plan.loserIds)) {
+      if (id === survivor.id) return invalid('survivor cannot be a loser');
       const loser = this.store.customer(plan.organizationId, id);
       if (loser === null) return err(CustomerErrors.NotFound({ customerId: id }));
       if (!isLiveCustomer(loser)) return invalid('loser is not active', { loserId: id });
@@ -253,6 +260,19 @@ export class InMemoryCustomerRepository implements CustomerRepository {
         return invalid('linked to different accounts', { loserId: id });
       }
       losers.push(loser);
+    }
+    // Same order of checks as `customers_merge`: state first, then the versions the plan was built on.
+    for (const row of [survivor, ...losers]) {
+      const expected = plan.expectedVersions[row.id];
+      if (expected !== undefined && expected !== row.version) {
+        return err(
+          CommonErrors.Conflict({
+            customerId: row.id,
+            expectedVersion: expected,
+            actualVersion: row.version,
+          }),
+        );
+      }
     }
     let userId: UserId | null = survivor.userId;
     let linkedAt = survivor.linkedAt;

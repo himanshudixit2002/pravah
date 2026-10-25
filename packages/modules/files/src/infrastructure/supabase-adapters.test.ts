@@ -1,10 +1,12 @@
-import { FixedClock, asId, unwrapOrThrow } from '@pravah/kernel';
+import { FixedClock, asId, decodeCursor, unwrapOrThrow } from '@pravah/kernel';
+import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { pendingFile } from './__contracts__/file-repository.contract';
-import { createSupabaseFiles } from './factories';
+import { fileToInsertRow } from './rows';
 import { SupabaseFileRepository } from './supabase-file-repository';
 import { SUPABASE_UPLOAD_URL_TTL_SECONDS, SupabaseFileStorage } from './supabase-file-storage';
 import {
+  FILES_TABLE_DEFAULTS,
   createFailingSupabase,
   createFakeFilesTable,
   createFakeSupabase,
@@ -151,10 +153,88 @@ describe('SupabaseFileRepository error paths', () => {
       }),
       await repository.quotaUsed(org),
       await repository.listDeletedBefore(new Date(), 1),
+      await repository.listPendingBefore(new Date(), 1),
+      await repository.findPublicRef(file.id),
       await repository.remove([file.id]),
     ]) {
       expect(!result.ok && result.error.code).toBe('FORBIDDEN');
     }
+  });
+
+  it('validates what files_public_ref returns', async () => {
+    const fake = createFakeSupabase({ files: createFakeFilesTable(new FixedClock()) });
+    const repository = new SupabaseFileRepository(fake.client);
+    const id = pendingFile().id;
+    fake.rpcs.set('files_public_ref', () => ({ data: null, error: null }));
+    expect(unwrapOrThrow(await repository.findPublicRef(id))).toBeNull();
+    fake.rpcs.set('files_public_ref', () => ({
+      data: {
+        id,
+        bucket: 'public-media',
+        path: 'org/logo/x.png',
+        content_type: 'image/png',
+        width: null,
+        height: 9,
+        organization_id: WELL_KNOWN.organizationA,
+      },
+      error: null,
+    }));
+    // Only the public fields make it into the port's answer, whatever else comes back.
+    expect(unwrapOrThrow(await repository.findPublicRef(id))).toEqual({
+      id,
+      ref: { bucket: 'public-media', path: 'org/logo/x.png' },
+      contentType: 'image/png',
+      width: null,
+      height: 9,
+    });
+    // A malformed answer is a schema error, not a missing file.
+    fake.rpcs.set('files_public_ref', () => ({
+      data: { id, bucket: 'nope', path: '', content_type: 'image/png', width: 0, height: null },
+      error: null,
+    }));
+    const malformed = await repository.findPublicRef(id);
+    expect(!malformed.ok && malformed.error.code).toBe('UNEXPECTED');
+  });
+
+  it('pages without skipping rows created within the same millisecond (microsecond cursor)', async () => {
+    const files = createFakeFilesTable(new FixedClock());
+    const fake = createFakeSupabase({ files });
+    const repository = new SupabaseFileRepository(fake.client);
+    const owner = { ownerType: 'product', ownerId: 'bulk' };
+    // A bulk import: three rows in one millisecond, as Postgres stores them (microseconds).
+    const stamps = [
+      '2026-04-01T09:00:00.123789+00:00',
+      '2026-04-01T09:00:00.123456+00:00',
+      '2026-04-01T09:00:00.123001+00:00',
+    ];
+    const created = stamps.map((stamp) => {
+      const file = pendingFile({ owner });
+      files.rows.push({
+        ...FILES_TABLE_DEFAULTS,
+        ...fileToInsertRow(file),
+        version: 1,
+        created_at: stamp,
+        updated_at: stamp,
+      });
+      return file.id;
+    });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let pageNo = 0; pageNo < 5; pageNo += 1) {
+      const page = unwrapOrThrow(
+        await repository.listForOwner({
+          organizationId: WELL_KNOWN.organizationA,
+          ...owner,
+          page: cursor === undefined ? { limit: 1 } : { limit: 1, cursor },
+        }),
+      );
+      seen.push(...page.items.map((f) => f.id));
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+      // The cursor keeps the stored timestamp, not a millisecond truncation of it.
+      expect(decodeCursor<{ createdAt: string }>(cursor)?.createdAt).toMatch(/\.123\d{3}\+00:00$/);
+    }
+    expect(seen).toEqual(created);
   });
 
   it('treats a non-array delete response as nothing removed', async () => {
@@ -188,10 +268,5 @@ describe('SupabaseFileStorage sparse responses', () => {
     expect(!noSigned.ok && noSigned.error.code).toBe('FILE_STORAGE_FAILURE');
     expect((await storage.delete(REF)).ok).toBe(true);
     expect((await storage.copy(REF, { bucket: 'public-media', path: 'ok.pdf' })).ok).toBe(true);
-    const module = createSupabaseFiles({
-      client: fake.client,
-      ids: { next: () => asId('00000000-0000-4000-8000-000000000001') },
-    });
-    expect(module.deps.storage).toBeInstanceOf(SupabaseFileStorage);
   });
 });

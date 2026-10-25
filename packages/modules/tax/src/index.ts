@@ -48,6 +48,14 @@ export {
 } from './domain/gst-ledger';
 export { Gstin, gstinCheckDigit } from './domain/gstin';
 export {
+  settleGstLiability,
+  type HeadSettlement,
+  type Settlement,
+  type SettlementHeads,
+} from './domain/gst-set-off';
+export { compareLedgerEntries } from './domain/ledger-order';
+export { reversalPlaceholder, type LedgerReversal } from './domain/ledger-reversal';
+export {
   ledgerEntryFromCreditNoteIssued,
   ledgerEntryFromInvoiceIssued,
   ledgerEntryFromVendorBillRecorded,
@@ -138,10 +146,13 @@ export type {
 } from './domain/ports';
 export {
   applyRateUpsert,
+  applyRateUpserts,
+  compareRateEntries,
   createRateScheduleEntry,
   findEffectiveRate,
   isEffectiveOn,
   rangesOverlap,
+  type BatchUpsertOutcome,
   type RateScheduleEntry,
   type RateScheduleEntryInput,
   type UpsertOutcome,
@@ -240,8 +251,8 @@ export {
   requireReportAccess,
 } from './application/support';
 
-// Infrastructure: in-memory and Supabase adapters, contract suites and the composition helpers.
-export * from './infrastructure/__contracts__';
+// Infrastructure: in-memory and Supabase adapters and the composition helpers. The contract suites in
+// infrastructure/__contracts__ import Vitest and stay out of the public API (wave-1 rule).
 export {
   createDefaultTaxRegimeRegistry,
   createInMemoryTax,
@@ -270,7 +281,11 @@ export {
   type SupabaseResponse,
 } from './infrastructure/supabase/client';
 export { mapSupabaseError } from './infrastructure/supabase/errors';
-export { FakeSupabase, type FakeSupabaseOptions } from './infrastructure/supabase/fake-supabase';
+export {
+  FakeSupabase,
+  POSTGREST_MAX_ROWS,
+  type FakeSupabaseOptions,
+} from './infrastructure/supabase/fake-supabase';
 export { SupabaseGstLedgerRepository } from './infrastructure/supabase/gst-ledger-repository';
 export { SupabaseCounterpartyGstinLookup } from './infrastructure/supabase/gstin-lookup';
 export { SupabaseHsnRepository } from './infrastructure/supabase/hsn-repository';

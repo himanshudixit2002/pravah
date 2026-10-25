@@ -1,12 +1,19 @@
-import { Money, Quantity, isUnitCode, type UnitCode } from '@pravah/kernel';
+import { Currency, Money, Quantity, isUnitCode, type UnitCode } from '@pravah/kernel';
 import { z } from 'zod';
 import { SUPPLY_CATEGORIES } from '../domain/gst-ledger';
 import { ROUNDING_POLICIES, SUPPLY_TYPES, TAX_LOCALES, TAX_TYPES } from '../domain/tax-types';
 
-/** Money crosses process boundaries as minor units in a string plus an ISO code (CONVENTIONS 5). */
+/**
+ * Money crosses process boundaries as minor units in a string plus an ISO code (CONVENTIONS 5). The
+ * code must be a registered currency: `Money` throws on an unknown one, and a bad request is a
+ * validation failure, not a crash.
+ */
 export const MoneyDtoSchema = z.object({
   amount: z.string().regex(/^-?\d+$/, 'minor units as an integer string'),
-  currency: z.string().length(3),
+  currency: z
+    .string()
+    .length(3)
+    .refine((code) => Currency.isKnown(code), 'unknown currency'),
 });
 export type MoneyDto = z.infer<typeof MoneyDtoSchema>;
 

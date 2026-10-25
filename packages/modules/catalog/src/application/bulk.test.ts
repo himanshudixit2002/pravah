@@ -159,6 +159,49 @@ describe('ImportProducts', () => {
     expect(needsOptions.rows[0]?.issues[0]?.code).toBe('OPTIONS_REQUIRED');
   });
 
+  it('keeps the wholesale tiers of updated variants (the CSV has no tier column)', async () => {
+    const tiered = await kit.seedProduct({
+      name: 'Tiered Tea',
+      variants: [
+        {
+          sku: 'TIER-1',
+          pricing: {
+            selling: { amount: '30000', currency: 'INR' },
+            mrp: { amount: '50000', currency: 'INR' },
+            wholesaleTiers: [{ minQuantity: 10, price: { amount: '45000', currency: 'INR' } }],
+          },
+        },
+      ],
+    });
+    const repriced = [HEADER, 'TIER-1,Tiered Tea,,product,pcs,,0902,5,600,320,,,,active'].join(
+      '\n',
+    );
+    const committed = unwrapOrThrow(
+      await kit.importProducts.execute({ content: repriced, mode: 'commit' }, kit.ownerA),
+    );
+    expect(committed).toMatchObject({ updates: 1, errors: 0 });
+    const after = unwrapOrThrow(await kit.getProduct.execute({ productId: tiered.id }, kit.ownerA));
+    expect(after.variants[0]?.pricing).toMatchObject({
+      selling: { amount: '32000' },
+      mrp: { amount: '60000' },
+      wholesaleTiers: [{ minQuantity: 10, price: { amount: '45000', currency: 'INR' } }],
+    });
+    const belowTier = [HEADER, 'TIER-1,Tiered Tea,,product,pcs,,0902,5,400,320,,,,active'].join(
+      '\n',
+    );
+    const refused = unwrapOrThrow(
+      await kit.importProducts.execute({ content: belowTier, mode: 'commit' }, kit.ownerA),
+    );
+    expect(refused.rows[0]).toMatchObject({
+      action: 'error',
+      issues: [{ code: 'CATALOG_SELLING_ABOVE_MRP' }],
+    });
+    const unchanged = unwrapOrThrow(
+      await kit.getProduct.execute({ productId: tiered.id }, kit.ownerA),
+    );
+    expect(unchanged.variants[0]?.pricing.mrp?.amount).toBe('60000');
+  });
+
   it('rejects unsupported formats, oversized files and callers without permission', async () => {
     const xlsx = await kit.importProducts.execute(
       { content: 'x', format: 'xlsx', mode: 'preview' },

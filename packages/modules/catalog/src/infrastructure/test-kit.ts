@@ -1,5 +1,15 @@
 import {
+  EventDispatcher,
+  InMemoryEventBus,
+  InMemoryProcessedEventStore,
+  type AnyEventHandler,
+} from '@pravah/events';
+import {
+  FixedClock,
+  MemoryLogger,
+  SeededRandomnessSource,
   SequentialIdGenerator,
+  asId,
   createActorContext,
   unwrapOrThrow,
   type ActorContext,
@@ -10,7 +20,6 @@ import {
   type OrganizationId,
   type UserId,
 } from '@pravah/kernel';
-import { WELL_KNOWN, createTestHarness, type TestHarness } from '@pravah/testing';
 import { InMemoryFileLookup } from './file-lookup';
 import { createInMemoryCatalog, type InMemoryCatalog } from './factories';
 import { type CategoryDto } from '../contracts/category';
@@ -44,9 +53,50 @@ export class FakeEntitlementService implements EntitlementService {
   }
 }
 
+/*
+ * Tenants and owners of the kit. The values equal `WELL_KNOWN` in `@pravah/testing` so tests can mix
+ * both, but this file must not import that package: it is a dev dependency (and loads Vitest), while
+ * the kit is part of the public API that runtime code imports.
+ */
+export const TEST_ORGANIZATION_A = asId<'OrganizationId'>(
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+) as OrganizationId;
+export const TEST_ORGANIZATION_B = asId<'OrganizationId'>(
+  'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+) as OrganizationId;
+export const TEST_OWNER_A = asId<'UserId'>('aaaaaaaa-0000-4000-8000-000000000001') as UserId;
+export const TEST_OWNER_B = asId<'UserId'>('bbbbbbbb-0000-4000-8000-000000000001') as UserId;
 export const MEMBER_A = 'aaaaaaaa-0000-4000-8000-0000000000a2' as UserId;
 export const IMAGE_FILE = '40000000-0000-4000-8000-000000000001';
 export const IMAGE_FILE_2 = '40000000-0000-4000-8000-000000000002';
+
+/** Deterministic fakes a use-case test needs, built from runtime packages only. */
+export interface CatalogTestHarness {
+  readonly clock: FixedClock;
+  readonly logger: MemoryLogger;
+  readonly random: SeededRandomnessSource;
+  readonly bus: InMemoryEventBus;
+  readonly processed: InMemoryProcessedEventStore;
+  /** Attach handlers to the bus so published events dispatch synchronously. */
+  subscribe(handlers: readonly AnyEventHandler[]): void;
+}
+
+function createHarness(now: string): CatalogTestHarness {
+  const clock = new FixedClock(now);
+  const logger = new MemoryLogger();
+  const bus = new InMemoryEventBus();
+  const processed = new InMemoryProcessedEventStore();
+  return {
+    clock,
+    logger,
+    random: new SeededRandomnessSource(42),
+    bus,
+    processed,
+    subscribe(handlers) {
+      bus.attach(new EventDispatcher(handlers, processed, logger));
+    },
+  };
+}
 
 export interface ContextOptions {
   readonly permissions?: readonly string[] | '*' | undefined;
@@ -56,7 +106,7 @@ export interface ContextOptions {
 
 /** Deterministic wiring for use-case tests: fixed clock, sequential ids, in-memory adapters, event bus. */
 export interface CatalogTestKit extends InMemoryCatalog {
-  readonly harness: TestHarness;
+  readonly harness: CatalogTestHarness;
   readonly sequence: SequentialIdGenerator;
   readonly entitlements: FakeEntitlementService;
   readonly files: InMemoryFileLookup;
@@ -72,12 +122,12 @@ export interface CatalogTestKit extends InMemoryCatalog {
 }
 
 export function createCatalogTestKit(options: { now?: string } = {}): CatalogTestKit {
-  const harness = createTestHarness(options.now === undefined ? {} : { now: options.now });
+  const harness = createHarness(options.now ?? '2026-04-01T09:00:00.000Z');
   const sequence = new SequentialIdGenerator();
   const entitlements = new FakeEntitlementService();
   const files = new InMemoryFileLookup();
-  files.register(WELL_KNOWN.organizationA, IMAGE_FILE, IMAGE_FILE_2);
-  files.register(WELL_KNOWN.organizationB, IMAGE_FILE);
+  files.register(TEST_ORGANIZATION_A, IMAGE_FILE, IMAGE_FILE_2);
+  files.register(TEST_ORGANIZATION_B, IMAGE_FILE);
   const catalog = createInMemoryCatalog({
     clock: harness.clock,
     ids: sequence,
@@ -91,11 +141,11 @@ export function createCatalogTestKit(options: { now?: string } = {}): CatalogTes
       logger: harness.logger,
       correlationId: 'corr-test',
       organizationId:
-        input.organizationId === undefined ? WELL_KNOWN.organizationA : input.organizationId,
+        input.organizationId === undefined ? TEST_ORGANIZATION_A : input.organizationId,
       actorId: input.actorId === undefined ? MEMBER_A : input.actorId,
       permissions: input.permissions ?? ['product.view', 'product.manage', 'product.publish'],
     });
-  const ownerA = context({ actorId: WELL_KNOWN.ownerA, permissions: '*' });
+  const ownerA = context({ actorId: TEST_OWNER_A, permissions: '*' });
   const kit: CatalogTestKit = {
     ...catalog,
     harness,
@@ -104,8 +154,8 @@ export function createCatalogTestKit(options: { now?: string } = {}): CatalogTes
     files,
     ownerA,
     ownerB: context({
-      organizationId: WELL_KNOWN.organizationB,
-      actorId: WELL_KNOWN.ownerB,
+      organizationId: TEST_ORGANIZATION_B,
+      actorId: TEST_OWNER_B,
       permissions: '*',
     }),
     anonymous: context({ actorId: null, organizationId: null, permissions: [] }),

@@ -18,10 +18,17 @@ import { checkQuota } from '../domain/quota';
 import { buildStoragePath } from '../domain/storage-path';
 import { validateUpload, type UploadSpec } from '../domain/upload-policy';
 
-interface Ownership {
-  readonly organizationId: OrganizationId | null;
-  readonly ownerUserId: UserId | null;
-}
+type Ownership =
+  | {
+      readonly ownership: 'organization';
+      readonly organizationId: OrganizationId;
+      readonly ownerUserId: null;
+    }
+  | {
+      readonly ownership: 'user';
+      readonly organizationId: OrganizationId | null;
+      readonly ownerUserId: UserId;
+    };
 
 /**
  * Validates an upload intent against the type/size matrix, reserves quota, creates the pending row and
@@ -37,38 +44,42 @@ export class RequestUploadUseCase {
     if (!ownership.ok) return ownership;
 
     const fileId = this.deps.ids.next<'FileId'>();
-    const path = buildStoragePath({
-      ownership: spec.value.ownership,
-      organizationId: ownership.value.organizationId,
-      ownerUserId: ownership.value.ownerUserId,
-      purpose: spec.value.purpose,
-      fileId,
-      extension: spec.value.extension,
-    });
+    const owner = ownership.value;
+    const pathTail = { purpose: spec.value.purpose, fileId, extension: spec.value.extension };
+    const path = buildStoragePath(
+      owner.ownership === 'user'
+        ? { ownership: 'user', ownerUserId: owner.ownerUserId, ...pathTail }
+        : { ownership: 'organization', organizationId: owner.organizationId, ...pathTail },
+    );
     const file = StoredFile.create({
       id: fileId,
       spec: spec.value,
       path,
-      organizationId: ownership.value.organizationId,
-      ownerUserId: ownership.value.ownerUserId,
+      organizationId: owner.organizationId,
+      ownerUserId: owner.ownerUserId,
       declaredSizeBytes: input.sizeBytes,
+      fileName: input.fileName,
       owner: input.owner,
       actorId: ctx.actorId,
       now: ctx.clock.now(),
     });
     if (!file.ok) return file;
 
-    // The signed URL first: a dangling URL without a row is harmless (storage policies need the row),
-    // whereas a row without a URL would be an intent the client can never complete.
+    // The row first: storage admits bytes (and, for a user-scoped client, the signed upload URL itself)
+    // only for a path that a pending intent the caller may write already names. A row whose URL could
+    // not be minted is withdrawn straight away so it neither reserves quota nor waits for the sweep.
+    const inserted = await this.deps.repository.insert(file.value);
+    if (!inserted.ok) return inserted;
     const target = await this.deps.storage.createUploadUrl(
       spec.value.bucket,
       path,
       spec.value.contentType,
       spec.value.maxBytes,
     );
-    if (!target.ok) return target;
-    const inserted = await this.deps.repository.insert(file.value);
-    if (!inserted.ok) return inserted;
+    if (!target.ok) {
+      await this.withdraw(file.value, ctx);
+      return target;
+    }
 
     ctx.logger.info('files.upload_requested', {
       fileId,
@@ -87,6 +98,22 @@ export class RequestUploadUseCase {
     });
   }
 
+  /**
+   * Soft-deletes an intent that never got its upload URL. Soft, not hard: the table has no delete policy
+   * for callers under RLS, and the purge job already knows how to clear deleted rows. If even that fails
+   * the stale-intent sweep collects the row once its TTL passes.
+   */
+  private async withdraw(file: StoredFile, ctx: ActorContext): Promise<void> {
+    const deleted = file.markDeleted(ctx.clock.now(), ctx.actorId);
+    const saved = deleted.ok ? await this.deps.repository.save(file) : deleted;
+    if (!saved.ok) {
+      ctx.logger.warn('files.upload_intent_orphaned', {
+        fileId: file.id,
+        code: saved.error.code,
+      });
+    }
+  }
+
   private async resolveOwnership(
     spec: UploadSpec,
     input: RequestUploadInput,
@@ -96,6 +123,7 @@ export class RequestUploadUseCase {
       const actor = requireActor(ctx);
       if (!actor.ok) return actor;
       return ok({
+        ownership: 'user',
         organizationId:
           input.organizationId === undefined ? null : asId<'OrganizationId'>(input.organizationId),
         ownerUserId: actor.value,
@@ -107,7 +135,7 @@ export class RequestUploadUseCase {
     if (!permitted.ok) return permitted;
     const quota = await this.checkOrganizationQuota(organization.value, input.sizeBytes);
     if (!quota.ok) return quota;
-    return ok({ organizationId: organization.value, ownerUserId: null });
+    return ok({ ownership: 'organization', organizationId: organization.value, ownerUserId: null });
   }
 
   private async checkOrganizationQuota(

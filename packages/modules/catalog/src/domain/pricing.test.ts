@@ -1,7 +1,13 @@
 import fc from 'fast-check';
 import { Money } from '@pravah/kernel';
 import { describe, expect, it } from 'vitest';
-import { applyPercent, priceForQuantity, pricingEquals, validatePricing } from './pricing';
+import {
+  MAX_PRICE_MINOR_UNITS,
+  applyPercent,
+  priceForQuantity,
+  pricingEquals,
+  validatePricing,
+} from './pricing';
 import { aPricing } from './testing/fixtures';
 
 const inr = (major: string) => Money.fromMajor(major, 'INR');
@@ -24,6 +30,22 @@ describe('validatePricing', () => {
     const mismatch = validatePricing(aPricing({ cost: Money.fromMajor('1', 'USD') }));
     expect(mismatch.ok).toBe(false);
     if (!mismatch.ok) expect(mismatch.error.code).toBe('CATALOG_INVALID_PRICING');
+  });
+
+  it('keeps every amount exact as a JSON number (at most 2^53 - 1 minor units)', () => {
+    const largest = Money.of(MAX_PRICE_MINOR_UNITS, 'INR');
+    expect(validatePricing(aPricing({ selling: largest, mrp: null, cost: null })).ok).toBe(true);
+    const beyond = Money.of(MAX_PRICE_MINOR_UNITS + 1n, 'INR');
+    for (const pricing of [
+      aPricing({ selling: beyond, mrp: null }),
+      aPricing({ mrp: null, cost: beyond }),
+      aPricing({ mrp: null, wholesaleTiers: [{ minQuantity: 2, price: beyond }] }),
+    ]) {
+      expect(validatePricing(pricing)).toMatchObject({
+        ok: false,
+        error: { code: 'CATALOG_INVALID_PRICING', details: { reason: 'amount too large' } },
+      });
+    }
   });
 
   it('requires wholesale tiers to increase in quantity and stay under MRP', () => {

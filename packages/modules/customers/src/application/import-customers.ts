@@ -7,11 +7,13 @@ import {
 } from '@pravah/kernel';
 import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
+import { parseInput } from './parse-input';
 import { type Contact } from '../domain/contact';
 import { type Customer } from '../domain/customer';
 import { parseImportTable, type ImportRow } from '../domain/import';
 import { type ImportUpsertRow } from '../domain/ports';
 import {
+  ImportCustomersInputSchema,
   type ImportCommitDto,
   type ImportCustomersInput,
   type ImportPreviewDto,
@@ -27,9 +29,12 @@ import {
 export class ImportCustomersUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: ImportCustomersInput, ctx: ActorContext): AsyncResult<ImportResultDto> {
+  async execute(rawInput: ImportCustomersInput, ctx: ActorContext): AsyncResult<ImportResultDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsedInput = parseInput(ImportCustomersInputSchema, rawInput);
+    if (!parsedInput.ok) return parsedInput;
+    const input = parsedInput.value;
     const table = this.deps.csv.parse(input.csv);
     if (!table.ok) return table;
     const parsed = parseImportTable(table.value, this.deps.config.importMaxRows);

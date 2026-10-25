@@ -56,6 +56,15 @@ import {
 type Row = Record<string, unknown>;
 type Predicate = (row: Row) => boolean;
 type Operation = 'select' | 'insert' | 'update';
+/** Who is calling: the session set with `authenticateAs`, or the service-role view (`serviceClient`). */
+type CallerRole = 'session' | 'service';
+
+/** Functions granted to `service_role` only; any other caller gets `FORBIDDEN` (42501), as in SQL. */
+const SERVER_ONLY: ReadonlySet<string> = new Set([
+  FUNCTIONS.recordSalesFact,
+  FUNCTIONS.startLink,
+  FUNCTIONS.linkByQr,
+]);
 
 const UuidArg = z.uuid();
 const ImportRowJsonSchema = z.object({
@@ -105,10 +114,9 @@ function toPgError(
     error.code === 'CUSTOMER_DUPLICATE' && typeof error.details.existingCustomerId === 'string'
       ? error.details.existingCustomerId
       : error.message;
-  return {
-    message: `${error.code}: ${detail}`,
-    code: error.code === 'UNAUTHENTICATED' ? '28000' : 'P0001',
-  };
+  const code =
+    error.code === 'UNAUTHENTICATED' ? '28000' : error.code === 'FORBIDDEN' ? '42501' : 'P0001';
+  return { message: `${error.code}: ${detail}`, code };
 }
 
 class FakeQuery implements SupabaseFilter {
@@ -268,9 +276,34 @@ export class FakeSupabase implements SupabaseLike {
     };
   }
 
-  async rpc(fn: string, args: Record<string, unknown> = {}): Promise<SupabaseResponse> {
+  rpc(fn: string, args: Record<string, unknown> = {}): Promise<SupabaseResponse> {
+    return this.rpcAs('session', fn, args);
+  }
+
+  /**
+   * The service-role client over the same store: the only caller the server-only functions
+   * (`customers_start_link`, `customers_link_by_qr`, `customers_record_sales_fact`) accept.
+   */
+  serviceClient(): SupabaseLike {
+    return {
+      from: (table) => this.from(table),
+      rpc: (fn, args = {}) => this.rpcAs('service', fn, args),
+    };
+  }
+
+  private async rpcAs(
+    role: CallerRole,
+    fn: string,
+    args: Record<string, unknown>,
+  ): Promise<SupabaseResponse> {
     try {
-      const result = await this.call(fn, args);
+      if (SERVER_ONLY.has(fn) && role !== 'service') {
+        return {
+          data: null,
+          error: toPgError(CommonErrors.Forbidden({ reason: 'server only' }), 'function'),
+        };
+      }
+      const result = await this.call(fn, args, role);
       return result.ok
         ? { data: result.value, error: null }
         : { data: null, error: toPgError(result.error, 'function') };
@@ -365,17 +398,53 @@ export class FakeSupabase implements SupabaseLike {
     }
   }
 
-  private requireUser(): Result<UserId> {
-    return this.currentUser === null ? err(CommonErrors.Unauthenticated()) : ok(this.currentUser);
+  /** `auth.uid()`: the session's user; the service role has none. */
+  private requireUser(role: CallerRole): Result<UserId> {
+    return role === 'service' || this.currentUser === null
+      ? err(CommonErrors.Unauthenticated())
+      : ok(this.currentUser);
   }
 
   private meta(correlation: unknown): { actorId: UserId | null; correlationId?: string } {
-    return typeof correlation === 'string'
-      ? { actorId: this.currentUser, correlationId: correlation }
-      : { actorId: this.currentUser };
+    return { actorId: this.currentUser, ...this.correlation(correlation) };
   }
 
-  private async call(fn: string, a: Record<string, unknown>): Promise<Result<unknown>> {
+  private correlation(value: unknown): { correlationId?: string } {
+    return typeof value === 'string' ? { correlationId: value } : {};
+  }
+
+  /** `customers_start_link`: the safe view plus `matched`; a no-match start is stored, exhausted. */
+  private async startLink(a: Record<string, unknown>): Promise<Result<unknown>> {
+    const id = asId<'LinkVerificationId'>(UuidArg.parse(a.p_id));
+    const started = await this.adapters.links.start({
+      id,
+      userId: asId<'UserId'>(UuidArg.parse(a.p_user_id)),
+      contact: {
+        type: z.enum(CONTACT_TYPES).parse(a.p_contact_type),
+        value: z.string().parse(a.p_contact_value),
+      },
+      contactMasked: z.string().parse(a.p_contact_masked),
+      otpHash: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .parse(a.p_otp_hash),
+      expiresAt: new Date(z.string().parse(a.p_expires_at)),
+      attempts: 0,
+      maxAttempts: z.number().int().parse(a.p_max_attempts),
+      verifiedAt: null,
+      createdAt: this.clock.now(),
+    });
+    if (started.ok) return ok({ ...verificationViewToRow(started.value), matched: true });
+    const stored = this.store.verifications.get(id);
+    if (started.error.code !== 'LINK_NO_MATCH' || stored === undefined) return started;
+    return ok({ ...verificationViewToRow(toLinkVerificationView(stored)), matched: false });
+  }
+
+  private async call(
+    fn: string,
+    a: Record<string, unknown>,
+    role: CallerRole,
+  ): Promise<Result<unknown>> {
     switch (fn) {
       case FUNCTIONS.create: {
         const profile = ProfileJsonSchema.parse(a.p_profile);
@@ -423,6 +492,9 @@ export class FakeSupabase implements SupabaseLike {
               .parse(a.p_losers)
               .map((id) => asId<'CustomerId'>(id)),
             profile: ProfileJsonSchema.parse(a.p_profile),
+            expectedVersions: z
+              .record(z.string(), z.number().int())
+              .parse(a.p_expected_versions ?? {}),
           },
           this.meta(a.p_correlation_id),
         );
@@ -474,33 +546,10 @@ export class FakeSupabase implements SupabaseLike {
       }
       case FUNCTIONS.recordSalesFact:
         return this.recordSalesFact(a);
-      case FUNCTIONS.contactExists:
-        return this.adapters.links.contactExists({
-          type: z.enum(CONTACT_TYPES).parse(a.p_contact_type),
-          value: z.string().parse(a.p_contact_value),
-        });
-      case FUNCTIONS.startLink: {
-        const user = this.requireUser();
-        if (!user.ok) return user;
-        const started = await this.adapters.links.start({
-          id: asId<'LinkVerificationId'>(UuidArg.parse(a.p_id)),
-          userId: user.value,
-          contact: {
-            type: z.enum(CONTACT_TYPES).parse(a.p_contact_type),
-            value: z.string().parse(a.p_contact_value),
-          },
-          contactMasked: z.string().parse(a.p_contact_masked),
-          otpHash: z.string().parse(a.p_otp_hash),
-          expiresAt: new Date(z.string().parse(a.p_expires_at)),
-          attempts: 0,
-          maxAttempts: z.number().int().parse(a.p_max_attempts),
-          verifiedAt: null,
-          createdAt: this.clock.now(),
-        });
-        return started.ok ? ok(verificationViewToRow(started.value)) : started;
-      }
+      case FUNCTIONS.startLink:
+        return this.startLink(a);
       case FUNCTIONS.confirmLink: {
-        const user = this.requireUser();
+        const user = this.requireUser(role);
         if (!user.ok) return user;
         return this.adapters.links.confirm(
           asId<'LinkVerificationId'>(UuidArg.parse(a.p_verification_id)),
@@ -510,13 +559,12 @@ export class FakeSupabase implements SupabaseLike {
         );
       }
       case FUNCTIONS.linkByQr: {
-        const user = this.requireUser();
-        if (!user.ok) return user;
+        const userId = asId<'UserId'>(UuidArg.parse(a.p_user_id));
         const outcome = await this.adapters.links.linkByQr(
-          user.value,
+          userId,
           asId<'CustomerId'>(UuidArg.parse(a.p_customer_id)),
           'invoice_qr',
-          this.meta(a.p_correlation_id),
+          { actorId: userId, ...this.correlation(a.p_correlation_id) },
         );
         if (!outcome.ok) return outcome;
         return ok({
@@ -527,7 +575,7 @@ export class FakeSupabase implements SupabaseLike {
         });
       }
       case FUNCTIONS.myLinkedBusinesses: {
-        const user = this.requireUser();
+        const user = this.requireUser(role);
         if (!user.ok) return user;
         const businesses = await this.adapters.links.listLinkedBusinesses(user.value);
         return businesses.ok

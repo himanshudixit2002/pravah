@@ -29,6 +29,7 @@ export {
 } from './file-dto';
 export {
   MAX_DECLARED_SIZE_BYTES,
+  MAX_FILE_NAME_LENGTH,
   RequestUploadInputSchema,
   RequestUploadOutputSchema,
   type RequestUploadInput,

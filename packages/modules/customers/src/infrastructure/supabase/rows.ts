@@ -346,6 +346,9 @@ export const VerificationViewRowSchema = z.object({
 });
 export type VerificationViewRow = z.infer<typeof VerificationViewRowSchema>;
 
+/** `customers_start_link`: the safe view plus whether any business recorded the contact. */
+export const StartLinkResultSchema = VerificationViewRowSchema.extend({ matched: z.boolean() });
+
 export function toVerificationView(row: VerificationViewRow): LinkVerificationView {
   return {
     id: asId<'LinkVerificationId'>(row.id),

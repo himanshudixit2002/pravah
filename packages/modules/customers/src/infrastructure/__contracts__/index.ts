@@ -3,12 +3,14 @@ export {
   ORG_B,
   USER_1,
   USER_2,
+  buildVerification,
   insertCustomer,
   linkViaOtp,
   present,
   startVerification,
   type CustomerOverrides,
   type CustomersAdapterBundle,
+  type VerificationOverrides,
 } from './bundle';
 export { customerRepositoryContract } from './customer-repository.contract';
 export { addressRepositoryContract } from './address-repository.contract';

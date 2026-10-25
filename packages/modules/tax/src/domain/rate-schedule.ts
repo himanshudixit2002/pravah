@@ -70,6 +70,15 @@ export function createRateScheduleEntry(
   });
 }
 
+/** Listing order: code, then start date, then id as the unique tiebreaker. */
+export function compareRateEntries(a: RateScheduleEntry, b: RateScheduleEntry): number {
+  return (
+    a.hsnSac.localeCompare(b.hsnSac) ||
+    a.effectiveFrom.localeCompare(b.effectiveFrom) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 /** Inclusive on both ends; a null end means "still current". */
 export function isEffectiveOn(entry: RateScheduleEntry, isoDate: string): boolean {
   return (
@@ -144,8 +153,31 @@ export function applyRateUpsert(
     );
   }
   entries.push(entry);
-  entries.sort(
-    (a, b) => a.hsnSac.localeCompare(b.hsnSac) || a.effectiveFrom.localeCompare(b.effectiveFrom),
-  );
+  entries.sort(compareRateEntries);
   return ok({ entries, saved: entry });
+}
+
+export interface BatchUpsertOutcome {
+  readonly entries: RateScheduleEntry[];
+  readonly saved: RateScheduleEntry[];
+}
+
+/**
+ * Applies a batch in order on a copy: the first failure aborts the whole batch, so the caller commits
+ * all of it or nothing (mirrors `tax_admin_upsert_rates`, which runs in one transaction).
+ */
+export function applyRateUpserts(
+  existing: readonly RateScheduleEntry[],
+  batch: readonly RateScheduleEntry[],
+  options: { closePrevious: boolean },
+): Result<BatchUpsertOutcome, DomainError> {
+  let entries = [...existing];
+  const saved: RateScheduleEntry[] = [];
+  for (const entry of batch) {
+    const step = applyRateUpsert(entries, entry, options);
+    if (!step.ok) return step;
+    entries = step.value.entries;
+    saved.push(step.value.saved);
+  }
+  return ok({ entries, saved });
 }

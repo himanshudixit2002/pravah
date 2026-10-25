@@ -2,6 +2,7 @@ import { type CustomerId, type OrganizationId, type Result, err, ok } from '@pra
 import { type CustomerProps } from './customer';
 import { CustomerErrors } from './errors';
 import { normalizeTags, type NormalizedProfile } from './profile';
+import { NOTES_MAX_LENGTH } from './types';
 
 export const MAX_MERGE_LOSERS = 20;
 
@@ -12,6 +13,11 @@ export interface MergePlan {
   readonly loserIds: readonly CustomerId[];
   /** The survivor's profile after field precedence. */
   readonly profile: NormalizedProfile;
+  /**
+   * customerId -> the version the plan was computed from, for the survivor and every loser. The unit of
+   * work refuses with `CONFLICT` when any of them changed since, instead of overwriting that edit.
+   */
+  readonly expectedVersions: Readonly<Record<string, number>>;
 }
 
 function newestFirst(a: CustomerProps, b: CustomerProps): number {
@@ -65,6 +71,10 @@ export function planMerge(
   const notes = [survivor.notes, ...ordered.map((l) => l.notes)]
     .filter((n): n is string => n !== null)
     .join('\n');
+  // Truncating would silently drop someone's notes; the user trims them first instead.
+  if (notes.length > NOTES_MAX_LENGTH) {
+    return invalid('combined notes are too long', { max: NOTES_MAX_LENGTH, length: notes.length });
+  }
   const gstin = pick('gstin');
   return ok({
     organizationId: survivor.organizationId,
@@ -81,5 +91,8 @@ export function planMerge(
       notes: notes.length === 0 ? null : notes,
       consent: survivor.consent,
     },
+    expectedVersions: Object.fromEntries(
+      [survivor, ...ordered].map((c) => [c.id, c.version] as const),
+    ),
   });
 }

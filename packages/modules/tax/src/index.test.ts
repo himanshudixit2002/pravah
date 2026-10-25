@@ -16,7 +16,8 @@ describe('@pravah/tax public API', () => {
     expect(typeof api.createSupabaseTax).toBe('function');
     expect(typeof api.createTaxModule).toBe('function');
     expect(typeof api.createTaxHandlers).toBe('function');
-    expect(typeof api.taxCalculatorContract).toBe('function');
+    expect(typeof api.settleGstLiability).toBe('function');
+    expect(typeof api.reversalPlaceholder).toBe('function');
     expect(
       api.TaxInputDtoSchema.safeParse({
         supplierStateCode: '27',
@@ -26,5 +27,10 @@ describe('@pravah/tax public API', () => {
     ).toBe(true);
     expect(api.TAX_SQL_FUNCTIONS.ledgerUpsert).toBe('tax_ledger_upsert');
     expect(api.TAX_TABLES.ledger).toBe('gst_ledger');
+  });
+
+  it('keeps the Vitest contract suites out of the runtime entry point', () => {
+    const names = Object.keys(api);
+    expect(names.filter((n) => n.endsWith('Contract'))).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { type FileDto } from '../contracts/file-dto';
 import { type StoredFile } from '../domain/file';
 
+/** The contract shape of a file row: ids as strings, dates as ISO strings. */
 export function toFileDto(file: StoredFile): FileDto {
   const s = file.snapshot();
   return {
@@ -10,6 +11,7 @@ export function toFileDto(file: StoredFile): FileDto {
     bucket: s.bucket,
     path: s.path,
     contentType: s.contentType,
+    fileName: s.fileName,
     sizeBytes: s.sizeBytes,
     width: s.width,
     height: s.height,

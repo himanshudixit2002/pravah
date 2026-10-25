@@ -7,6 +7,7 @@ import {
   ORG_B,
   USER_1,
   USER_2,
+  buildVerification,
   insertCustomer,
   linkViaOtp,
   startVerification,
@@ -24,8 +25,6 @@ export const linkVerificationContract: ContractSuite<CustomersAdapterBundle> = (
   it('starts verifications, hides the hash, and rate-limits starts per user', async () => {
     const b = await factory();
     await insertCustomer(b, ORG_A, 'Ravi', { phone: PHONE.value });
-    expect(unwrapOrThrow(await b.links.contactExists(PHONE))).toBe(true);
-    expect(unwrapOrThrow(await b.links.contactExists(EMAIL))).toBe(false);
     const v = await startVerification(b, USER_2, PHONE, '123456');
     const view = unwrapOrThrow(await b.links.findById(v.id));
     expect(view).toEqual({
@@ -42,7 +41,13 @@ export const linkVerificationContract: ContractSuite<CustomersAdapterBundle> = (
     expect(view).not.toHaveProperty('otpHash');
     expect(unwrapOrThrow(await b.links.findById(b.ids.next()))).toBeNull();
     await startVerification(b, USER_2, PHONE, '123456');
-    await startVerification(b, USER_2, EMAIL, '123456');
+    // A contact no business recorded is refused, the probe counts toward the hourly limit, and its row
+    // can never be confirmed (it is stored exhausted).
+    const probe = await buildVerification(b, USER_2, EMAIL, '123456');
+    const noMatch = await b.links.start(probe);
+    expect(!noMatch.ok && noMatch.error.code).toBe('LINK_NO_MATCH');
+    const probed = unwrapOrThrow(await b.links.findById(probe.id));
+    expect(probed?.attempts).toBe(probed?.maxAttempts);
     const fourth = await b.links.start({ ...v, id: b.ids.next<'LinkVerificationId'>() });
     expect(!fourth.ok && fourth.error.code).toBe('LINK_RATE_LIMITED');
     // Another user is not affected; an hour later the window has moved on.
@@ -58,6 +63,25 @@ export const linkVerificationContract: ContractSuite<CustomersAdapterBundle> = (
         })
       ).ok,
     ).toBe(true);
+  });
+
+  it('caps expiry and attempts, and never confirms a no-match probe', async () => {
+    const b = await factory();
+    await insertCustomer(b, ORG_A, 'Ravi', { phone: PHONE.value });
+    const generous = await startVerification(b, USER_2, PHONE, '123456', {
+      ttlSeconds: 24 * 60 * 60,
+      maxAttempts: 1_000,
+    });
+    const stored = unwrapOrThrow(await b.links.findById(generous.id));
+    expect(stored?.expiresAt).toEqual(new Date(b.clock.now().getTime() + 10 * 60 * 1000));
+    expect(stored?.maxAttempts).toBe(5);
+    const probe = await buildVerification(b, USER_2, EMAIL, '123456');
+    expect((await b.links.start(probe)).ok).toBe(false);
+    const confirmed = unwrapOrThrow(
+      await b.links.confirm(probe.id, USER_2, '123456', { actorId: USER_2 }),
+    );
+    expect(confirmed).toMatchObject({ status: 'rejected', code: 'LINK_OTP_MAX_ATTEMPTS' });
+    expect(unwrapOrThrow(await b.links.listVerifiedContacts(USER_2))).toEqual([]);
   });
 
   it('rejects wrong codes while counting attempts, then expiry and exhaustion', async () => {

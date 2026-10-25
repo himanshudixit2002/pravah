@@ -5,10 +5,17 @@ export interface FakeObject {
   readonly etag: string;
 }
 
-interface StorageError {
+export interface StorageError {
   readonly message: string;
   readonly statusCode?: string;
 }
+
+/**
+ * Supabase Storage evaluates the caller's `storage.objects` insert policy when it signs an upload URL
+ * (it test-inserts the object row with the caller's JWT). A guard stands in for that policy: return an
+ * error to refuse the signature, as storage does for a user-scoped client the policy rejects.
+ */
+export type SignUploadGuard = (bucket: string, path: string) => StorageError | null;
 
 interface TransformOptions {
   readonly transform?: Record<string, unknown>;
@@ -27,6 +34,8 @@ export class FakeStorageBucket {
   ) {}
 
   createSignedUploadUrl(path: string) {
+    const refused = this.store.signUploadGuard?.(this.bucket, path) ?? null;
+    if (refused !== null) return Promise.resolve({ data: null, error: refused });
     const token = `tok-${++this.store.sequence}`;
     return Promise.resolve({
       data: {
@@ -89,6 +98,8 @@ export class FakeStorageBucket {
 export class FakeStorage {
   readonly objects = new Map<string, FakeObject>();
   sequence = 0;
+  /** Unset: the service role, which no storage policy constrains. */
+  signUploadGuard: SignUploadGuard | undefined = undefined;
 
   constructor(readonly url = 'https://fake.supabase.co/storage/v1') {}
 

@@ -19,4 +19,9 @@ export { createCreditNoteIssuedHandler } from './on-credit-note-issued';
 export { createInvoiceIssuedHandler } from './on-invoice-issued';
 export { createInvoiceVoidedHandler } from './on-invoice-voided';
 export { createVendorBillRecordedHandler } from './on-vendor-bill-recorded';
-export { HANDLER_PREFIX, type HandlerDeps } from './support';
+export {
+  HANDLER_PREFIX,
+  LEDGER_CURRENCY,
+  requireLedgerCurrency,
+  type HandlerDeps,
+} from './support';

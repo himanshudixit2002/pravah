@@ -3,7 +3,12 @@ import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
 import { toCustomerDto } from './dto';
 import { loadCustomer } from './load-customer';
-import { type CustomerDto, type DeleteCustomerInput } from '../contracts';
+import { parseInput } from './parse-input';
+import {
+  DeleteCustomerInputSchema,
+  type CustomerDto,
+  type DeleteCustomerInput,
+} from '../contracts';
 
 /**
  * Soft delete (`active -> deleted`): the row stays for the invoices that reference it, drops out of
@@ -13,9 +18,12 @@ import { type CustomerDto, type DeleteCustomerInput } from '../contracts';
 export class DeleteCustomerUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: DeleteCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
+  async execute(rawInput: DeleteCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsed = parseInput(DeleteCustomerInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const customer = await loadCustomer(this.deps.customers, access.value, asId(input.customerId));
     if (!customer.ok) return customer;
     if (customer.value.version !== input.version) {

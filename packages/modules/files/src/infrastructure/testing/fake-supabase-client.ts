@@ -5,7 +5,13 @@ import { FakeStorage } from './fake-storage';
 import { type PostgrestResult, type SupabaseErrorLike } from '../supabase-errors';
 
 export { FakeTable, type FakeTableOptions, type Row, type RpcHandler } from './fake-postgrest';
-export { FakeStorage, FakeStorageBucket, type FakeObject } from './fake-storage';
+export {
+  FakeStorage,
+  FakeStorageBucket,
+  type FakeObject,
+  type SignUploadGuard,
+  type StorageError,
+} from './fake-storage';
 
 export interface FakeSupabase {
   readonly client: SupabaseClient;
@@ -18,6 +24,7 @@ export interface FakeSupabase {
 export const FILES_TABLE_DEFAULTS: Row = {
   organization_id: null,
   owner_user_id: null,
+  file_name: null,
   width: null,
   height: null,
   checksum: null,

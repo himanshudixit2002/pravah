@@ -7,12 +7,11 @@ import { type FileId } from './types';
 const ID = asId<'FileId'>('00000000-0000-4000-8000-000000000007') as FileId;
 
 describe('storage paths', () => {
-  it('builds organization and user paths', () => {
+  it('builds organization and user paths from the id the ownership requires', () => {
     expect(
       buildStoragePath({
         ownership: 'organization',
         organizationId: WELL_KNOWN.organizationA,
-        ownerUserId: null,
         purpose: 'logo',
         fileId: ID,
         extension: 'png',
@@ -21,33 +20,34 @@ describe('storage paths', () => {
     expect(
       buildStoragePath({
         ownership: 'user',
-        organizationId: WELL_KNOWN.organizationA,
         ownerUserId: WELL_KNOWN.ownerA,
         purpose: 'avatar',
         fileId: ID,
         extension: 'jpg',
       }),
     ).toBe(`users/${WELL_KNOWN.ownerA}/avatar/${ID}.jpg`);
-    expect(
-      buildStoragePath({
-        ownership: 'user',
-        organizationId: null,
-        ownerUserId: null,
-        purpose: 'avatar',
-        fileId: ID,
-        extension: 'jpg',
-      }),
-    ).toBe(`users/anonymous/avatar/${ID}.jpg`);
-    expect(
-      buildStoragePath({
-        ownership: 'organization',
-        organizationId: null,
-        ownerUserId: null,
-        purpose: 'other',
-        fileId: ID,
-        extension: 'pdf',
-      }),
-    ).toBe(`shared/other/${ID}.pdf`);
+  });
+
+  it('never invents a folder: every built path is valid and owner-rooted', () => {
+    const organization = buildStoragePath({
+      ownership: 'organization',
+      organizationId: WELL_KNOWN.organizationB,
+      purpose: 'import',
+      fileId: ID,
+      extension: 'csv',
+    });
+    const user = buildStoragePath({
+      ownership: 'user',
+      ownerUserId: WELL_KNOWN.ownerB,
+      purpose: 'claim_upload',
+      fileId: ID,
+      extension: 'pdf',
+    });
+    expect(isValidStoragePath(organization)).toBe(true);
+    expect(isValidStoragePath(user)).toBe(true);
+    expect(organization.startsWith(`${WELL_KNOWN.organizationB}/`)).toBe(true);
+    expect(user.startsWith(`users/${WELL_KNOWN.ownerB}/`)).toBe(true);
+    expect([organization, user].some((p) => /anonymous|shared/.test(p))).toBe(false);
   });
 
   it('validates paths strictly', () => {

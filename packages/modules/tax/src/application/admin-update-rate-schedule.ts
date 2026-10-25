@@ -12,7 +12,7 @@ import {
   type TaxRateDto,
 } from '../contracts/rates';
 import { type RateScheduleRepository } from '../domain/ports';
-import { createRateScheduleEntry } from '../domain/rate-schedule';
+import { createRateScheduleEntry, type RateScheduleEntry } from '../domain/rate-schedule';
 import { parseInput } from './support';
 
 export interface AdminUpdateRateScheduleDeps {
@@ -21,7 +21,8 @@ export interface AdminUpdateRateScheduleDeps {
 }
 
 /**
- * Platform admins publish rate changes as data: each entry is validated, then upserted; with
+ * Platform admins publish rate changes as data. Every entry is validated first, then the batch is
+ * upserted atomically (`upsertMany`): a rate notification lands whole or not at all. With
  * `closePrevious` the open entry for the same code ends the day before. Overlaps are refused.
  */
 export class AdminUpdateRateScheduleUseCase {
@@ -35,7 +36,7 @@ export class AdminUpdateRateScheduleUseCase {
     if (!admin.ok) return admin;
     const parsed = parseInput(AdminUpdateRateScheduleInputSchema, input);
     if (!parsed.ok) return parsed;
-    const saved: TaxRateDto[] = [];
+    const entries: RateScheduleEntry[] = [];
     for (const item of parsed.value.entries) {
       const entry = createRateScheduleEntry({
         id: item.id ?? this.deps.ids.next(),
@@ -47,12 +48,12 @@ export class AdminUpdateRateScheduleUseCase {
         description: item.description,
       });
       if (!entry.ok) return entry;
-      const result = await this.deps.rates.upsert(entry.value, {
-        closePrevious: parsed.value.closePrevious,
-      });
-      if (!result.ok) return result;
-      saved.push(toTaxRateDto(result.value));
+      entries.push(entry.value);
     }
-    return ok(saved);
+    const saved = await this.deps.rates.upsertMany(entries, {
+      closePrevious: parsed.value.closePrevious,
+    });
+    if (!saved.ok) return saved;
+    return ok(saved.value.map(toTaxRateDto));
   }
 }

@@ -1,18 +1,24 @@
 import { unwrapOrThrow } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
-import { requireReadAccess, requireServiceOrAdmin, requireWriteAccess } from './access';
+import {
+  isServiceContext,
+  requireReadAccess,
+  requireServiceRole,
+  requireWriteAccess,
+} from './access';
 import { pendingFile } from '../infrastructure/__contracts__/file-repository.contract';
 import { CUSTOMER_USER, createFilesTestBed } from '../infrastructure/testing/test-bed';
 
 describe('access rules', () => {
   const bed = createFilesTestBed();
 
-  it('reads: public ready files for anyone, otherwise owner, member or admin', () => {
+  it('reads rows: owner, member or admin only, whatever the visibility (mirrors RLS)', () => {
     const orgFile = pendingFile();
     expect(requireReadAccess(bed.anonymous, orgFile).ok).toBe(false);
     expect(requireReadAccess(bed.ownerB, orgFile).ok).toBe(false);
     expect(requireReadAccess(bed.ownerA, orgFile).ok).toBe(true);
+    expect(requireReadAccess(bed.memberA({ permissions: [] }), orgFile).ok).toBe(true);
     expect(requireReadAccess(bed.platformAdmin, orgFile).ok).toBe(true);
     unwrapOrThrow(
       orgFile.finalize(
@@ -25,7 +31,12 @@ describe('access rules', () => {
         },
       ),
     );
-    expect(requireReadAccess(bed.anonymous, orgFile).ok).toBe(true);
+    // Public and ready: the bytes are public, the row (tenant, uploader, checksum) is not.
+    expect(orgFile.isPubliclyReadable).toBe(true);
+    const anonymous = requireReadAccess(bed.anonymous, orgFile);
+    expect(!anonymous.ok && anonymous.error.code).toBe('UNAUTHENTICATED');
+    const stranger = requireReadAccess(bed.ownerB, orgFile);
+    expect(!stranger.ok && stranger.error.code).toBe('FORBIDDEN');
     const userFile = pendingFile({
       purpose: 'avatar',
       organizationId: null,
@@ -53,11 +64,16 @@ describe('access rules', () => {
     expect(requireWriteAccess(bed.platformAdmin, claim).ok).toBe(true);
   });
 
-  it('worker use cases accept the service role or platform admins only', () => {
-    expect(requireServiceOrAdmin(bed.service).ok).toBe(true);
-    expect(requireServiceOrAdmin(bed.platformAdmin).ok).toBe(true);
-    expect(requireServiceOrAdmin(bed.ownerA).ok).toBe(false);
-    expect(requireServiceOrAdmin(bed.memberA()).ok).toBe(false);
-    expect(requireServiceOrAdmin(bed.anonymous).ok).toBe(false);
+  it('worker use cases accept the service role only: no user, every permission', () => {
+    expect(isServiceContext(bed.service)).toBe(true);
+    expect(requireServiceRole(bed.service).ok).toBe(true);
+    // Owners hold '*' too, but always as a signed-in user.
+    expect(isServiceContext(bed.ownerA)).toBe(false);
+    for (const ctx of [bed.ownerA, bed.memberA(), bed.platformAdmin, bed.customer]) {
+      const result = requireServiceRole(ctx);
+      expect(!result.ok && result.error.code).toBe('FORBIDDEN');
+    }
+    const anonymous = requireServiceRole(bed.anonymous);
+    expect(!anonymous.ok && anonymous.error.code).toBe('UNAUTHENTICATED');
   });
 });

@@ -13,9 +13,13 @@ import { type StoredFile } from '../domain/file';
 import { type FileRepository } from '../domain/ports';
 import { type FileId } from '../domain/types';
 
-/** Public, ready files are readable by anyone; everything else needs the owner, a member or an admin. */
+/**
+ * Who may read a file *row*: its owner, a member of its organization or a platform admin. Mirrors the
+ * `files_select_members` policy exactly. Visibility does not widen it: public visibility makes the
+ * bytes public (`files_public_ref` hands out their location), never the row with its organization,
+ * owner, checksum and size.
+ */
 export function requireReadAccess(ctx: ActorContext, file: StoredFile): Result<void> {
-  if (file.isPubliclyReadable) return ok();
   if (ctx.actorId === null) return err(CommonErrors.Unauthenticated());
   if (ctx.isPlatformAdmin || file.isOwnedBy(ctx.actorId) || file.belongsTo(ctx.organizationId)) {
     return ok();
@@ -38,16 +42,25 @@ export function requireWriteAccess(ctx: ActorContext, file: StoredFile): Result<
 }
 
 /**
- * Worker-side use cases span every tenant, so an organization owner's `'*'` is not enough: the service
- * role is the wildcard without a user or an organization, and platform admins are signed-in users.
+ * The platform's convention for the service role (workers, edge functions, event handlers): a context
+ * with every permission and no user. Owners also hold `'*'`, but always with an actor id. The kernel
+ * has no helper for this yet (see NEEDS.md); `billing-plans` uses the same rule.
  */
-export function requireServiceOrAdmin(ctx: ActorContext): Result<void> {
-  const isServiceRole =
-    ctx.permissions === '*' && ctx.actorId === null && ctx.organizationId === null;
-  if (isServiceRole || (ctx.isPlatformAdmin && ctx.actorId !== null)) return ok();
-  return err(CommonErrors.Forbidden({ reason: 'service role or platform admin only' }));
+export function isServiceContext(ctx: ActorContext): boolean {
+  return ctx.actorId === null && ctx.permissions === '*';
 }
 
+/**
+ * Worker-only use cases. They span every tenant and hard-delete rows, which no RLS policy allows, so
+ * they run with the service role (and its client); a platform admin triggers them through the worker.
+ */
+export function requireServiceRole(ctx: ActorContext): Result<void> {
+  if (isServiceContext(ctx)) return ok();
+  if (ctx.actorId === null) return err(CommonErrors.Unauthenticated());
+  return err(CommonErrors.Forbidden({ reason: 'service role only' }));
+}
+
+/** Loads a row the caller can see, or `FileErrors.NotFound`. */
 export async function loadFile(repository: FileRepository, id: FileId): AsyncResult<StoredFile> {
   const found = await repository.findById(id);
   if (!found.ok) return found;

@@ -3,15 +3,23 @@ import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
 import { toCustomerDto } from './dto';
 import { loadCustomer } from './load-customer';
-import { type CustomerDto, type UpdateCustomerInput } from '../contracts';
+import { parseInput } from './parse-input';
+import {
+  UpdateCustomerInputSchema,
+  type CustomerDto,
+  type UpdateCustomerInput,
+} from '../contracts';
 
 /** Edits profile fields with optimistic concurrency: the client sends the version it loaded. */
 export class UpdateCustomerUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: UpdateCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
+  async execute(rawInput: UpdateCustomerInput, ctx: ActorContext): AsyncResult<CustomerDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsed = parseInput(UpdateCustomerInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const customer = await loadCustomer(this.deps.customers, access.value, asId(input.customerId), {
       active: true,
     });

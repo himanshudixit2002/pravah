@@ -9,6 +9,7 @@ import { type Pricing } from '../../domain/pricing';
 import { Product, type ProductProps } from '../../domain/product';
 import { ProductSnapshot } from '../../domain/product-snapshot';
 import { MEDIA_KINDS, PRODUCT_STATUSES, PRODUCT_TYPES } from '../../domain/types';
+import { orderVariants, type VariantProps } from '../../domain/variant';
 
 /*
  * Row schemas for every table and SQL function this context reads. Table rows are snake_case as
@@ -265,9 +266,9 @@ export function toProductProps(row: ProductRow): ProductProps {
     isFeatured: row.is_featured,
     publishedAt: dateOrNull(row.published_at),
     primaryImageFileId: idOrNull(row.primary_image_file_id),
-    variants: [...row.product_variants]
-      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
-      .map((v) => ({
+    // canonical order (axes, then creation and id), as the in-memory adapter returns it
+    variants: orderVariants(
+      row.product_variants.map((v): VariantProps => ({
         id: asId(v.id),
         name: v.name,
         options: v.options,
@@ -285,6 +286,8 @@ export function toProductProps(row: ProductRow): ProductProps {
         createdAt: date(v.created_at),
         updatedAt: date(v.updated_at),
       })),
+      row.option_axes,
+    ),
     media: [...row.product_media]
       .sort((a, b) => a.sort_order - b.sort_order)
       .map((m) => ({

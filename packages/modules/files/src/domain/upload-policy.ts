@@ -73,10 +73,12 @@ export const EXTENSIONS = {
 } as const satisfies Readonly<Record<string, string>>;
 export type AllowedContentType = keyof typeof EXTENSIONS;
 
+/** Whether a normalised content type is in the allow-list of any kind (see `normalizeContentType`). */
 export function isAllowedContentType(value: string): value is AllowedContentType {
   return Object.prototype.hasOwnProperty.call(EXTENSIONS, value);
 }
 
+/** `public-media` for public files, `private-docs` for private ones (`files_bucket_matches_visibility`). */
 export function bucketFor(visibility: FileVisibility): StorageBucket {
   return visibility === 'public' ? 'public-media' : 'private-docs';
 }
@@ -86,6 +88,7 @@ export function normalizeContentType(raw: string): string {
   return (raw.split(';')[0] ?? '').trim().toLowerCase();
 }
 
+/** The kind (image, document, spreadsheet) of a content type, or `null` when no kind allows it. */
 export function kindOf(contentType: string): FileKind | null {
   const normalized = normalizeContentType(contentType);
   for (const kind of Object.keys(KIND_RULES) as FileKind[]) {
@@ -100,6 +103,7 @@ export function maxBytesFor(contentType: string): number | null {
   return kind === null ? null : KIND_RULES[kind].maxBytes;
 }
 
+/** Every content type a purpose accepts, for error details and file pickers (`accept=`). */
 export function allowedContentTypesFor(purpose: FilePurpose): readonly string[] {
   return PURPOSE_RULES[purpose].kinds.flatMap((kind) => KIND_RULES[kind].contentTypes);
 }

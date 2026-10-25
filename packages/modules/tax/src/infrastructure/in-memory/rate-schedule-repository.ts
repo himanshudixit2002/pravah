@@ -8,6 +8,8 @@ import {
 } from '../../domain/ports';
 import {
   applyRateUpsert,
+  applyRateUpserts,
+  compareRateEntries,
   findEffectiveRate,
   isEffectiveOn,
   type RateScheduleEntry,
@@ -52,15 +54,23 @@ export class InMemoryRateScheduleRepository implements RateScheduleRepository {
           e.effectiveTo === null ||
           e.effectiveTo >= (onDate ?? today),
       )
-      .sort(
-        (a, b) =>
-          a.hsnSac.localeCompare(b.hsnSac) || a.effectiveFrom.localeCompare(b.effectiveFrom),
-      );
+      .sort(compareRateEntries);
     return Promise.resolve(ok(out));
   }
 
   upsert(entry: RateScheduleEntry, options: UpsertRateOptions): AsyncResult<RateScheduleEntry> {
     const result = applyRateUpsert(this.entries, entry, options);
+    if (!result.ok) return Promise.resolve(result);
+    this.entries = result.value.entries;
+    return Promise.resolve(ok(result.value.saved));
+  }
+
+  /** All or nothing: the batch is applied to a copy and committed only when every entry succeeded. */
+  upsertMany(
+    entries: readonly RateScheduleEntry[],
+    options: UpsertRateOptions,
+  ): AsyncResult<readonly RateScheduleEntry[]> {
+    const result = applyRateUpserts(this.entries, entries, options);
     if (!result.ok) return Promise.resolve(result);
     this.entries = result.value.entries;
     return Promise.resolve(ok(result.value.saved));

@@ -13,6 +13,7 @@ import { Customer, type CustomerProps } from '../../domain/customer';
 import { CustomerErrors } from '../../domain/errors';
 import {
   LINK_STARTS_PER_HOUR,
+  capVerification,
   checkOtp,
   isRateLimited,
   otpHashInput,
@@ -54,31 +55,36 @@ export class InMemoryLinkVerificationRepository implements LinkVerificationRepos
     private readonly deps: InMemoryLinkVerificationDeps,
   ) {}
 
+  /**
+   * Like `customers_start_link`: rate limit first, then expiry and attempts capped; a contact no business
+   * recorded is stored exhausted (it still counts toward the limit) and reported as `LINK_NO_MATCH`.
+   */
   start(verification: LinkVerificationProps): AsyncResult<LinkVerificationView> {
+    const now = this.deps.clock.now();
     const startedAt = [...this.store.verifications.values()]
       .filter((v) => v.userId === verification.userId)
       .map((v) => v.createdAt);
     const limit = this.deps.startsPerHour ?? LINK_STARTS_PER_HOUR;
-    if (isRateLimited(startedAt, this.deps.clock.now(), limit)) {
+    if (isRateLimited(startedAt, now, limit)) {
       return Promise.resolve(err(CustomerErrors.LinkRateLimited({ limit })));
     }
-    this.store.verifications.set(verification.id, verification);
-    return Promise.resolve(ok(toLinkVerificationView(verification)));
+    const capped = capVerification(verification, now);
+    const matched = [...this.store.customers.values()].some(
+      (c) => isLiveCustomer(c) && holdsContact(c, verification.contact),
+    );
+    if (!matched) {
+      this.store.verifications.set(capped.id, { ...capped, attempts: capped.maxAttempts });
+      return Promise.resolve(
+        err(CustomerErrors.LinkNoMatch({ contactType: verification.contact.type })),
+      );
+    }
+    this.store.verifications.set(capped.id, capped);
+    return Promise.resolve(ok(toLinkVerificationView(capped)));
   }
 
   findById(id: LinkVerificationId): AsyncResult<LinkVerificationView | null> {
     const found = this.store.verifications.get(id);
     return Promise.resolve(ok(found === undefined ? null : toLinkVerificationView(found)));
-  }
-
-  contactExists(contact: Contact): AsyncResult<boolean> {
-    return Promise.resolve(
-      ok(
-        [...this.store.customers.values()].some(
-          (c) => isLiveCustomer(c) && holdsContact(c, contact),
-        ),
-      ),
-    );
   }
 
   async confirm(

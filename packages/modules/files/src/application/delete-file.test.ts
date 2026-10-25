@@ -1,4 +1,5 @@
 import { CommonErrors, err, unwrapOrThrow } from '@pravah/kernel';
+import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { DeleteFileUseCase } from './delete-file';
 import { createFilesTestBed, withRepositoryOverrides } from '../infrastructure/testing/test-bed';
@@ -13,6 +14,7 @@ describe('DeleteFileUseCase', () => {
     expect(bed.files.repository.all()[0]).toMatchObject({
       status: 'deleted',
       deletedAt: bed.harness.clock.now(),
+      updatedBy: WELL_KNOWN.ownerA,
       version: 3,
     });
     expect(bed.files.storage.has({ bucket: file.bucket, path: file.path })).toBe(true);
@@ -46,7 +48,9 @@ describe('DeleteFileUseCase', () => {
     expect(!viewer.ok && viewer.error.code).toBe('FORBIDDEN');
     const anonymous = await bed.files.deleteFile.execute({ fileId: file.id }, bed.anonymous);
     expect(!anonymous.ok && anonymous.error.code).toBe('UNAUTHENTICATED');
-    expect((await bed.files.deleteFile.execute({ fileId: file.id }, bed.memberA())).ok).toBe(true);
+    const member = bed.memberA();
+    expect((await bed.files.deleteFile.execute({ fileId: file.id }, member)).ok).toBe(true);
+    expect(bed.files.repository.all()[0]?.updatedBy).toBe(member.actorId);
     const avatar = await bed.uploadReady(bed.customer, { purpose: 'avatar' });
     const business = await bed.files.deleteFile.execute({ fileId: avatar.id }, bed.ownerA);
     expect(!business.ok && business.error.code).toBe('FORBIDDEN');

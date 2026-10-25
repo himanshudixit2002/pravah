@@ -3,6 +3,7 @@ import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { FinalizeUploadUseCase } from './finalize-upload';
 import { FileErrors } from '../domain/errors';
+import { createStorageQuotaPolicy } from '../domain/quota';
 import {
   createFilesTestBed,
   withRepositoryOverrides,
@@ -108,6 +109,75 @@ describe('FinalizeUploadUseCase', () => {
     const mismatch = await bed.files.finalizeUpload.execute({ fileId: wrong.fileId }, bed.ownerA);
     expect(!mismatch.ok && mismatch.error.code).toBe('FILE_CONTENT_TYPE_MISMATCH');
     for (const row of bed.files.repository.all()) expect(row.status).toBe('pending');
+  });
+
+  it('re-checks the organization quota against the size storage holds', async () => {
+    const bed = createFilesTestBed({ quota: createStorageQuotaPolicy({ defaultBytes: 1500 }) });
+    await bed.uploadReady(bed.ownerA, { sizeBytes: 1000 });
+    // Declares 10 bytes, so the request fits; PUTs 600, which the signed URL cannot stop.
+    const sneaky = await requested(bed, 10);
+    unwrapOrThrow(bed.files.storage.upload(sneaky.token, { sizeBytes: 600 }));
+    const over = await bed.files.finalizeUpload.execute({ fileId: sneaky.fileId }, bed.ownerA);
+    expect(!over.ok && over.error.code).toBe('FILE_QUOTA_EXCEEDED');
+    if (!over.ok) {
+      // The intent's own reservation is not counted twice.
+      expect(over.error.details).toEqual({ usedBytes: 1000, limitBytes: 1500, incomingBytes: 600 });
+    }
+    expect(bed.files.repository.all()[1]).toMatchObject({ status: 'pending', sizeBytes: 10 });
+    expect(bed.harness.bus.ofName('FileUploaded')).toHaveLength(1);
+    // Exactly at the limit is fine.
+    const fits = await requested(bed, 10);
+    unwrapOrThrow(bed.files.storage.upload(fits.token, { sizeBytes: 490 }));
+    const atLimit = await bed.files.finalizeUpload.execute({ fileId: fits.fileId }, bed.ownerA);
+    expect(atLimit.ok && atLimit.value.sizeBytes).toBe(490);
+  });
+
+  it('does not count user files against any organization quota', async () => {
+    const bed = createFilesTestBed({ quota: createStorageQuotaPolicy({ defaultBytes: 10 }) });
+    const claim = unwrapOrThrow(
+      await bed.files.requestUpload.execute(
+        {
+          purpose: 'claim_upload',
+          contentType: 'application/pdf',
+          sizeBytes: 5,
+          organizationId: WELL_KNOWN.organizationA,
+        },
+        bed.customer,
+      ),
+    );
+    unwrapOrThrow(bed.files.storage.upload(claim.token, { sizeBytes: 5000 }));
+    const ready = await bed.files.finalizeUpload.execute({ fileId: claim.fileId }, bed.customer);
+    expect(ready.ok && ready.value.sizeBytes).toBe(5000);
+  });
+
+  it('refuses an empty object and never asks storage about a deleted intent', async () => {
+    const bed = createFilesTestBed();
+    const empty = await requested(bed);
+    bed.files.storage.putObject(
+      { bucket: empty.bucket, path: empty.path },
+      { sizeBytes: 0, contentType: 'image/png' },
+    );
+    const zero = await bed.files.finalizeUpload.execute({ fileId: empty.fileId }, bed.ownerA);
+    expect(!zero.ok && zero.error.code).toBe('VALIDATION_FAILED');
+    if (!zero.ok) expect(zero.error.details).toMatchObject({ field: 'sizeBytes', value: 0 });
+    expect(bed.files.repository.all()[0]?.status).toBe('pending');
+
+    const withdrawn = await requested(bed);
+    unwrapOrThrow(await bed.files.deleteFile.execute({ fileId: withdrawn.fileId }, bed.ownerA));
+    let storageCalls = 0;
+    const counting = new FinalizeUploadUseCase({
+      ...bed.files.deps,
+      storage: withStorageOverrides(bed.files.storage, {
+        finalizeUpload: (ref) => {
+          storageCalls += 1;
+          return bed.files.storage.finalizeUpload(ref);
+        },
+      }),
+    });
+    const deleted = await counting.execute({ fileId: withdrawn.fileId }, bed.ownerA);
+    expect(!deleted.ok && deleted.error.code).toBe('INVALID_STATE_TRANSITION');
+    if (!deleted.ok) expect(deleted.error.details).toEqual({ from: 'deleted', event: 'finalize' });
+    expect(storageCalls).toBe(0);
   });
 
   it('falls back to the declared size when storage reports none', async () => {
@@ -228,5 +298,13 @@ describe('FinalizeUploadUseCase', () => {
     });
     const conflicted = await conflict.execute({ fileId: request.fileId }, bed.ownerA);
     expect(!conflicted.ok && conflicted.error.code).toBe('CONFLICT');
+    const quotaDown = new FinalizeUploadUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        quotaUsed: () => Promise.resolve(err(CommonErrors.Unexpected({ reason: 'db down' }))),
+      }),
+    });
+    const noQuota = await quotaDown.execute({ fileId: request.fileId }, bed.ownerA);
+    expect(!noQuota.ok && noQuota.error.code).toBe('UNEXPECTED');
   });
 });

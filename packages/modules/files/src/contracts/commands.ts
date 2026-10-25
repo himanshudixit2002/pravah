@@ -5,8 +5,8 @@ export const MAX_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export const FinalizeUploadInputSchema = z.object({
   fileId: z.uuid(),
-  /** Client-reported values; storage's own report wins when it has one. */
-  sizeBytes: z.number().int().nonnegative().optional(),
+  /** Client-reported values; storage's own report wins when it has one. Empty objects are refused. */
+  sizeBytes: z.number().int().positive().optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
   checksum: z.string().trim().min(1).max(128).optional(),
@@ -49,7 +49,11 @@ export const PurgeDeletedFilesInputSchema = z.object({
 export type PurgeDeletedFilesInput = z.infer<typeof PurgeDeletedFilesInputSchema>;
 
 export const PurgeDeletedFilesOutputSchema = z.object({
+  /** Soft-deleted files whose bytes and rows are gone. */
   purged: z.number().int().nonnegative(),
+  /** Abandoned upload intents (still `pending` past their TTL) whose bytes and rows are gone. */
+  expiredIntents: z.number().int().nonnegative(),
+  /** Files of either kind whose bytes could not be removed; their rows stay for the next run. */
   failed: z.array(z.uuid()),
 });
 export type PurgeDeletedFilesOutput = z.infer<typeof PurgeDeletedFilesOutputSchema>;

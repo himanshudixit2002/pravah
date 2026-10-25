@@ -91,16 +91,21 @@ export async function linkViaOtp(
   unwrapOrThrow(await bundle.links.confirm(verification.id, userId, '123456', { actorId: userId }));
 }
 
-/** Stores a verification whose hash matches `otp`, exactly as the use case would. */
-export async function startVerification(
+export interface VerificationOverrides {
+  readonly ttlSeconds?: number;
+  readonly maxAttempts?: number;
+}
+
+/** A verification whose hash matches `otp`, exactly as the use case builds it (not stored yet). */
+export async function buildVerification(
   bundle: CustomersAdapterBundle,
   userId: UserId,
   contact: Contact,
   otp: string,
-  overrides: { ttlSeconds?: number; maxAttempts?: number } = {},
+  overrides: VerificationOverrides = {},
 ): Promise<LinkVerificationProps> {
   const id = bundle.ids.next<'LinkVerificationId'>();
-  const verification = createLinkVerification({
+  return createLinkVerification({
     id,
     userId,
     contact,
@@ -109,6 +114,17 @@ export async function startVerification(
     ttlSeconds: overrides.ttlSeconds,
     maxAttempts: overrides.maxAttempts,
   });
+}
+
+/** Stores a verification whose hash matches `otp`; throws when the adapter refuses it. */
+export async function startVerification(
+  bundle: CustomersAdapterBundle,
+  userId: UserId,
+  contact: Contact,
+  otp: string,
+  overrides: VerificationOverrides = {},
+): Promise<LinkVerificationProps> {
+  const verification = await buildVerification(bundle, userId, contact, otp, overrides);
   bundle.actAs(userId);
   unwrapOrThrow(await bundle.links.start(verification));
   return verification;

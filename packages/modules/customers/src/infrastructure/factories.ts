@@ -229,7 +229,15 @@ export function createInMemoryCustomers(options: InMemoryCustomersOptions = {}):
 }
 
 export interface SupabaseCustomersOptions {
+  /** The caller's client: a member's or customer's session in the apps (RLS applies), the service role in workers. */
   readonly client: SupabaseLike;
+  /**
+   * The service-role client, held server-side only. Storing a link code's hash and linking from an
+   * invoice QR go through it with the user id the server authenticated (ADR-0074): a user who could
+   * call those functions directly could choose the code for someone else's phone. Workers pass the
+   * same client as `client`.
+   */
+  readonly serviceClient: SupabaseLike;
   /** SMS/email delivery of the one-time code; `MockContactVerificationSender` until a provider is wired. */
   readonly sender: ContactVerificationSender;
   readonly hasher?: OtpHasher;
@@ -239,7 +247,10 @@ export interface SupabaseCustomersOptions {
   readonly config?: Partial<CustomersConfig>;
 }
 
-/** Production wiring over a supabase-js client (user session for the apps, service role for workers). */
+/**
+ * Production wiring over supabase-js clients (`asSupabaseLike`): the caller's session for everything RLS
+ * guards, the service role for the worker-side stats writes and the two server-only linking writes.
+ */
 export function createSupabaseCustomers(options: SupabaseCustomersOptions): CustomersModule {
   const db = options.client;
   return createCustomersModule({
@@ -248,7 +259,7 @@ export function createSupabaseCustomers(options: SupabaseCustomersOptions): Cust
     segments: new SupabaseSegmentRepository(db),
     stats: new SupabaseCustomerStatsRepository(db),
     facts: new SupabaseCustomerFactsReader(db),
-    links: new SupabaseLinkVerificationRepository(db),
+    links: new SupabaseLinkVerificationRepository(db, options.serviceClient),
     sender: options.sender,
     hasher: options.hasher ?? new WebCryptoOtpHasher(),
     csv: options.csv,

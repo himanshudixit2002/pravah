@@ -1,20 +1,31 @@
 import { err, ok, type ActorContext, type AsyncResult } from '@pravah/kernel';
 import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_EXPORT, type CustomersDeps } from './deps';
+import { parseInput } from './parse-input';
 import { CustomerErrors } from '../domain/errors';
 import { EXPORT_COLUMNS, customerToExportRow } from '../domain/import';
 import { type CustomerStats } from '../domain/stats';
-import { type ExportCustomersInput, type ExportDto } from '../contracts';
+import {
+  ExportCustomersInputSchema,
+  type ExportCustomersInput,
+  type ExportDto,
+} from '../contracts';
 
 const PAGE_SIZE = 100;
 
-/** Streams every matching customer (with stats) into one CSV; needs `customer.export`. */
+/**
+ * Streams every matching customer (with stats) into one CSV; needs `customer.export`. Free-text cells
+ * are spreadsheet-safe (`spreadsheetSafe`), so a name like `=HYPERLINK(...)` opens as text.
+ */
 export class ExportCustomersUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: ExportCustomersInput, ctx: ActorContext): AsyncResult<ExportDto> {
+  async execute(rawInput: ExportCustomersInput, ctx: ActorContext): AsyncResult<ExportDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_EXPORT);
     if (!access.ok) return access;
+    const parsed = parseInput(ExportCustomersInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const rows: string[][] = [];
     let cursor: string | undefined;
     for (;;) {

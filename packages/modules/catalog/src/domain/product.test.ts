@@ -222,8 +222,17 @@ describe('publishing', () => {
     expect(product.setFeatured(true, meta).ok).toBe(true);
     expect(eventNames(product)).toEqual(['ProductUpdated']);
     expect(product.unpublish(meta).ok).toBe(true);
-    expect(product.snapshot()).toMatchObject({ isPublished: false, isFeatured: false });
+    // published_at is null whenever is_published is false (SQL check products_published_at_consistent)
+    expect(product.snapshot()).toMatchObject({
+      isPublished: false,
+      isFeatured: false,
+      publishedAt: null,
+    });
     expect(eventNames(product)).toEqual(['ProductUnpublished']);
+    expect(product.publish(false, aMeta({ now: new Date('2026-05-01T00:00:00.000Z') })).ok).toBe(
+      true,
+    );
+    expect(product.snapshot().publishedAt).toEqual(new Date('2026-05-01T00:00:00.000Z'));
   });
 });
 
@@ -237,6 +246,7 @@ describe('archive and restore', () => {
     expect(product.snapshot()).toMatchObject({
       status: 'archived',
       isPublished: false,
+      publishedAt: null,
       deletedAt: meta.now,
     });
     expect(eventNames(product)).toEqual(['ProductUnpublished', 'ProductUpdated']);

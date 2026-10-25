@@ -6,6 +6,7 @@ import {
 } from '@pravah/kernel';
 import { type DocumentRef, type GstLedgerEntry } from './gst-ledger';
 import { type HsnEntry } from './hsn';
+import { type LedgerReversal } from './ledger-reversal';
 import { type RateScheduleEntry } from './rate-schedule';
 import { type TaxPeriod } from './tax-period';
 import { type TaxInput, type TaxResult } from './tax-types';
@@ -47,17 +48,32 @@ export interface RateScheduleRepository {
   rateFor(hsnSac: string, onDate: Date): AsyncResult<RateScheduleEntry | null>;
   list(filter: RateScheduleFilter): AsyncResult<readonly RateScheduleEntry[]>;
   upsert(entry: RateScheduleEntry, options: UpsertRateOptions): AsyncResult<RateScheduleEntry>;
+  /**
+   * Upserts a batch in order, atomically: every entry is saved or, on the first failure, none is. A
+   * rate notification changes many codes at once and must never be left half applied.
+   */
+  upsertMany(
+    entries: readonly RateScheduleEntry[],
+    options: UpsertRateOptions,
+  ): AsyncResult<readonly RateScheduleEntry[]>;
 }
 
 /** Port: the per-document GST ledger the event handlers maintain and the return builders read. */
 export interface GstLedgerRepository {
-  /** Insert or replace the row for `(documentType, documentId)`; replays are idempotent. */
+  /**
+   * Insert or replace the row for `(documentType, documentId)`; replays are idempotent and never clear
+   * a reversal. A document already recorded for another organization is a `CONFLICT`, never overwritten.
+   */
   upsert(entry: GstLedgerEntry): AsyncResult<GstLedgerEntry>;
-  /** Marks a document reversed (voided). Returns false when no row exists or it was already reversed. */
+  /**
+   * Marks a document reversed (voided). A document not ingested yet gets a reversed placeholder
+   * (`reversalPlaceholder`) so the void survives out-of-order delivery. True when this call reversed
+   * the document; false when it was already reversed or belongs to another organization.
+   */
   reverse(
     organizationId: OrganizationId,
     ref: DocumentRef,
-    reversedBy: string,
+    reversal: LedgerReversal,
   ): AsyncResult<boolean>;
   findByDocument(
     organizationId: OrganizationId,

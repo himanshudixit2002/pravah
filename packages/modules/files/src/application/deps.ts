@@ -8,12 +8,18 @@ export interface FilesConfig {
   readonly maxSignedUrlTtlSeconds: number;
   /** How long a soft-deleted file keeps its bytes before the purge job removes them. */
   readonly purgeGraceSeconds: number;
+  /**
+   * How long an upload intent may stay `pending` before the purge job treats it as abandoned and removes
+   * its row and any bytes that landed. Longer than any signed upload URL (2 hours) by a wide margin.
+   */
+  readonly pendingIntentTtlSeconds: number;
 }
 
 export const DEFAULT_FILES_CONFIG: FilesConfig = {
   defaultSignedUrlTtlSeconds: 15 * 60,
   maxSignedUrlTtlSeconds: 7 * 24 * 60 * 60,
   purgeGraceSeconds: 7 * 24 * 60 * 60,
+  pendingIntentTtlSeconds: 24 * 60 * 60,
 };
 
 /** Everything the use cases need; built once by `createFilesModule`. */

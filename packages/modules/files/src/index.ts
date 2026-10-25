@@ -34,6 +34,7 @@ export {
   type FileStorage,
   type MetadataStripper,
   type OwnerFilesQuery,
+  type PublicFileRef,
   type SignedUrl,
   type StorageQuotaPolicy,
   type StoredObjectInfo,
@@ -96,7 +97,12 @@ export {
 } from './domain/upload-policy';
 
 // Application
-export { requireReadAccess, requireServiceOrAdmin, requireWriteAccess } from './application/access';
+export {
+  isServiceContext,
+  requireReadAccess,
+  requireServiceRole,
+  requireWriteAccess,
+} from './application/access';
 export { AttachFileUseCase } from './application/attach-file';
 export { DeleteFileUseCase } from './application/delete-file';
 export {
@@ -151,10 +157,13 @@ export {
 export { NoopMetadataStripper } from './infrastructure/noop-metadata-stripper';
 export {
   FileRowSchema,
+  PublicFileRefRowSchema,
   fileToInsertRow,
   fileToUpdateRow,
   parseFileRow,
   parseFileRows,
+  parsePublicFileRef,
+  parseRawFileRows,
   rowToFile,
   type FileInsertRow,
   type FileRow,
@@ -169,6 +178,7 @@ export {
 export {
   FILES_TABLE,
   RPC_FILES_FINALIZE,
+  RPC_FILES_PUBLIC_REF,
   RPC_FILES_QUOTA_USED,
   SupabaseFileRepository,
 } from './infrastructure/supabase-file-repository';

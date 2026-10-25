@@ -399,8 +399,9 @@ export class Product {
     return { updatedAt: meta.now, updatedBy: meta.actorId };
   }
 
+  /** Leaving the marketplace clears every publish fact, as the SQL check `published_at` ⇔ published requires. */
   private dropPublication(meta: MutationMeta): void {
-    this.props = { ...this.props, isPublished: false, isFeatured: false };
+    this.props = { ...this.props, isPublished: false, isFeatured: false, publishedAt: null };
     this.events.push(
       ProductUnpublished.create(
         { organizationId: this.props.organizationId, productId: this.props.id },

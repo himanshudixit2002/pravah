@@ -57,6 +57,24 @@ export interface ImportParse {
   readonly invalidCount: number;
 }
 
+/** A cell starting with one of these runs as a formula when the export is opened in a spreadsheet. */
+const FORMULA_START = /^'*[=+\-@\t\r]/;
+const ESCAPED_FORMULA_START = /^'+[=+\-@\t\r]/;
+
+/**
+ * CSV injection guard for free-text export cells: a leading apostrophe makes spreadsheets show the
+ * value as text. Values that already start with apostrophes before a formula character get one more,
+ * so `fromSpreadsheetSafe` restores every value exactly.
+ */
+export function spreadsheetSafe(value: string): string {
+  return FORMULA_START.test(value) ? `'${value}` : value;
+}
+
+/** Undoes `spreadsheetSafe`, so an exported file imports back unchanged. */
+export function fromSpreadsheetSafe(value: string): string {
+  return ESCAPED_FORMULA_START.test(value) ? value.slice(1) : value;
+}
+
 function detail(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback;
 }
@@ -99,7 +117,8 @@ export function parseImportTable(
   }
   const cell = (row: readonly string[], column: ImportColumn): string | undefined => {
     const index = columns.get(column);
-    return index === undefined ? undefined : row[index];
+    const value = index === undefined ? undefined : row[index];
+    return value === undefined ? undefined : fromSpreadsheetSafe(value);
   };
   const seenContacts = new Set<string>();
   const rows: ImportRow[] = [];
@@ -181,20 +200,23 @@ function yesNo(value: boolean): string {
   return value ? 'yes' : 'no';
 }
 
-/** One export row in `EXPORT_COLUMNS` order. Money is in major units ("1234.50"). */
+/**
+ * One export row in `EXPORT_COLUMNS` order. Money is in major units ("1234.50"). Free text a business or
+ * an import typed (name, email, tags, notes) goes through `spreadsheetSafe`; phones are E.164 digits.
+ */
 export function customerToExportRow(
   customer: CustomerProps,
   stats: CustomerStats | null,
 ): string[] {
   return [
-    customer.displayName,
+    spreadsheetSafe(customer.displayName),
     customer.phone ?? '',
-    customer.email ?? '',
+    spreadsheetSafe(customer.email ?? ''),
     customer.gstin ?? '',
     yesNo(customer.isB2b),
     customer.birthday ?? '',
-    customer.tags.join(';'),
-    customer.notes ?? '',
+    spreadsheetSafe(customer.tags.join(';')),
+    spreadsheetSafe(customer.notes ?? ''),
     yesNo(customer.consent.marketing),
     yesNo(customer.consent.whatsapp),
     customer.id,

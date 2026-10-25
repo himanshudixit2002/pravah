@@ -3,15 +3,19 @@ import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
 import { toCustomerDto } from './dto';
 import { loadCustomer } from './load-customer';
-import { type AddNoteInput, type CustomerDto } from '../contracts';
+import { parseInput } from './parse-input';
+import { AddNoteInputSchema, type AddNoteInput, type CustomerDto } from '../contracts';
 
 /** Appends a dated note line to the customer's notes. */
 export class AddNoteUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: AddNoteInput, ctx: ActorContext): AsyncResult<CustomerDto> {
+  async execute(rawInput: AddNoteInput, ctx: ActorContext): AsyncResult<CustomerDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsed = parseInput(AddNoteInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const customer = await loadCustomer(this.deps.customers, access.value, asId(input.customerId), {
       active: true,
     });

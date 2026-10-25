@@ -1,7 +1,7 @@
 -- =============================================================================
 -- files: file rows (upload intents -> ready -> deleted), storage buckets and object policies,
--- tenant RLS, files_finalize (atomic status flip + FileUploaded) and files_quota_used.
--- See docs/modules/files.md and ADR-0120.
+-- tenant RLS, files_finalize (atomic status flip + FileUploaded), files_quota_used and the public
+-- lookup files_public_ref. See docs/modules/files.md, ADR-0120 and ADR-0121.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -21,8 +21,8 @@ language sql immutable as $$
     else null::bigint
   end
 $$;
-revoke all on function app.files_max_bytes(text) from public;
-grant execute on function app.files_max_bytes(text) to anon, authenticated, service_role;
+revoke all on function app.files_max_bytes(text) from public, anon;
+grant execute on function app.files_max_bytes(text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- Table
@@ -37,6 +37,8 @@ create table public.files (
   path text not null unique
     check (length(path) <= 512 and path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$'),
   content_type text not null,
+  -- original name as the client sent it, for display only; storage paths never use it
+  file_name text check (file_name is null or (length(file_name) between 1 and 255 and file_name !~ '[[:cntrl:]]')),
   -- declared size while pending (quota reservation), storage-reported size once ready
   size_bytes bigint not null default 0 check (size_bytes >= 0),
   width integer check (width is null or width > 0),
@@ -64,21 +66,58 @@ create table public.files (
   constraint files_size_within_cap check (size_bytes <= app.files_max_bytes(content_type)),
   constraint files_deleted_consistent check ((status = 'deleted') = (deleted_at is not null))
 );
-comment on table public.files is 'Stored objects: an upload intent (pending) that becomes ready once the bytes are confirmed; soft-deleted until the purge job removes bytes and row.';
+comment on table public.files is 'Stored objects: an upload intent (pending) that becomes ready once the bytes are confirmed; soft-deleted until the purge job removes bytes and row. Rows are private to their tenant; public bytes are located through files_public_ref.';
 comment on column public.files.path is 'Object key inside the bucket: <organization_id>/<purpose>/<file_id>.<ext> or users/<user_id>/<purpose>/<file_id>.<ext>.';
 comment on column public.files.owner_type is 'Entity type the file is attached to (organization, user, product, invoice, ...).';
+comment on column public.files.file_name is 'Display name supplied by the uploader; never trusted for paths or content type.';
 
 -- explain: ListFilesForOwner filters one owner and pages by (created_at desc, id desc).
 create index files_organization_owner_idx on public.files (organization_id, owner_type, owner_id, created_at desc, id desc);
+-- explain: the owner branch of files_select_members (owner_user_id = auth.uid()) and the cascade
+-- from auth.users; organization files (the bulk of the table) are left out.
 create index files_owner_user_id_idx on public.files (owner_user_id) where owner_user_id is not null;
 -- explain: files_quota_used sums live organization-owned rows only; the partial index covers exactly those.
 create index files_quota_idx on public.files (organization_id) include (size_bytes)
   where owner_user_id is null and deleted_at is null and status in ('pending', 'ready');
 -- explain: the purge job lists soft-deleted rows older than the grace period, oldest first.
 create index files_purge_idx on public.files (deleted_at) where status = 'deleted';
-create index files_organization_purpose_idx on public.files (organization_id, purpose, created_at desc) where deleted_at is null;
+-- explain: the purge job's second pass lists upload intents still pending past their TTL, oldest first.
+create index files_pending_idx on public.files (created_at) where status = 'pending';
 
 select app.add_standard_triggers('public.files');
+
+-- -----------------------------------------------------------------------------
+-- Write guard. A file's identity, location and type never change after insert (the application never
+-- changes them): re-addressing a claim to another organization, moving a row onto another tenant's
+-- path or turning a private file public would each bypass the checks made at insert time. The writer
+-- is stamped from the JWT, so a client cannot record someone else as creator or last editor; the
+-- foundation triggers only fill these columns when a write leaves them null. Workers (no JWT) keep
+-- what they send.
+-- -----------------------------------------------------------------------------
+create or replace function app.files_before_write() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE'
+     and (new.id, new.organization_id, new.owner_user_id, new.bucket, new.path, new.content_type,
+          new.visibility, new.purpose, new.created_at, new.created_by)
+         is distinct from
+         (old.id, old.organization_id, old.owner_user_id, old.bucket, old.path, old.content_type,
+          old.visibility, old.purpose, old.created_at, old.created_by) then
+    raise exception 'VALIDATION_FAILED: a file''s owner, location, type and purpose cannot change'
+      using errcode = '23514';
+  end if;
+  if auth.uid() is not null then
+    if tg_op = 'INSERT' then
+      new.created_by := auth.uid();
+    end if;
+    new.updated_by := auth.uid();
+  end if;
+  return new;
+end $$;
+revoke all on function app.files_before_write() from public, anon, authenticated;
+-- Fires before the foundation's public_files_* triggers (alphabetical), which then find the columns set.
+create trigger files_before_write before insert or update on public.files
+  for each row execute function app.files_before_write();
 
 -- -----------------------------------------------------------------------------
 -- Write predicate shared by RLS, storage policies and files_finalize.
@@ -103,18 +142,31 @@ language sql stable security definer set search_path = public as $$
       and app.files_writable(f.organization_id, f.owner_user_id)
   )
 $$;
-revoke all on function app.files_writable(uuid, uuid), app.files_object_writable(text, text) from public;
-grant execute on function app.files_writable(uuid, uuid), app.files_object_writable(text, text) to anon, authenticated, service_role;
+-- Insert predicate: the write predicate plus one rule for user files addressed to a business (claim
+-- uploads): the organization must exist and be active, so a signed-in user cannot park files under an
+-- arbitrary, closed or guessed organization id. The security definer bypasses organizations' own RLS.
+-- The write guard above keeps a later update from re-addressing the row.
+create or replace function app.files_insertable(p_org uuid, p_owner_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select app.files_writable(p_org, p_owner_user)
+    and (
+      p_owner_user is null or p_org is null
+      or exists (select 1 from public.organizations o where o.id = p_org and o.status = 'active' and o.deleted_at is null)
+    )
+$$;
+-- Policies run as the caller, so authenticated needs execute; no anon policy uses them.
+revoke all on function app.files_writable(uuid, uuid), app.files_object_writable(text, text), app.files_insertable(uuid, uuid) from public, anon;
+grant execute on function app.files_writable(uuid, uuid), app.files_object_writable(text, text), app.files_insertable(uuid, uuid) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- Row Level Security: members read organization files, owners read their own, public ready files
--- are readable by anyone (their bytes are public anyway), writes need the write predicate.
+-- Row Level Security (brief: org members read org files; owner reads own; file.upload inserts;
+-- platform admin all). Rows are never readable anonymously or across tenants, whatever the visibility:
+-- public *bytes* are served by the public bucket, and anyone holding a file id can locate them through
+-- files_public_ref, which returns public fields only. anon keeps the foundation default of no table
+-- privileges on files.
 -- No delete policy: rows are soft-deleted through update; the purge worker (service role) hard-deletes.
 -- -----------------------------------------------------------------------------
 alter table public.files enable row level security;
--- The foundation grants table privileges to authenticated and service_role only; public ready rows
--- are also readable by anonymous storefront visitors, so anon needs select (RLS still filters rows).
-grant select on public.files to anon;
 
 create policy files_select_members on public.files for select to authenticated
   using (
@@ -122,36 +174,62 @@ create policy files_select_members on public.files for select to authenticated
     or (organization_id is not null and app.is_member(organization_id))
     or app.is_platform_admin()
   );
-create policy files_select_public on public.files for select to anon, authenticated
-  using (visibility = 'public' and status = 'ready' and deleted_at is null);
 create policy files_insert_uploaders on public.files for insert to authenticated
-  with check (app.files_writable(organization_id, owner_user_id) or app.is_platform_admin());
+  with check (app.files_insertable(organization_id, owner_user_id) or app.is_platform_admin());
 create policy files_update_uploaders on public.files for update to authenticated
   using (app.files_writable(organization_id, owner_user_id) or app.is_platform_admin())
   with check (app.files_writable(organization_id, owner_user_id) or app.is_platform_admin());
 
 -- -----------------------------------------------------------------------------
--- Storage buckets and object policies. The ephemeral test database has no storage schema, so this
--- block is a no-op there. public-media: bytes readable by anyone. private-docs: no read policy at all,
--- bytes are reachable only through signed URLs created server-side with the service role.
+-- files_public_ref: the public read path. For a public, ready, live file it returns where its bytes
+-- are (bucket, path) plus what an <img> needs (content type, dimensions), and null for every other id.
+-- Nothing about the tenant, the uploader, the checksum or the size, and no way to list: a caller learns
+-- about a file only if it already holds its id. Storefronts call it with the anon key.
 -- -----------------------------------------------------------------------------
-do $$
-begin
-  if to_regclass('storage.buckets') is null then
-    raise notice 'files: storage schema absent, skipping buckets and object policies (ephemeral test database)';
-    return;
-  end if;
-  insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values
-    ('public-media', 'public-media', true, 10485760,
-      array['image/jpeg', 'image/png', 'image/webp', 'image/avif']),
-    ('private-docs', 'private-docs', false, 52428800,
-      array['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'application/pdf', 'text/csv',
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
-  on conflict (id) do nothing;
+create or replace function public.files_public_ref(p_file_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', f.id,
+    'bucket', f.bucket,
+    'path', f.path,
+    'content_type', f.content_type,
+    'width', f.width,
+    'height', f.height
+  )
+  from public.files f
+  where f.id = p_file_id and f.visibility = 'public' and f.status = 'ready' and f.deleted_at is null
+$$;
+revoke all on function public.files_public_ref(uuid) from public;
+grant execute on function public.files_public_ref(uuid) to anon, authenticated, service_role;
 
+-- -----------------------------------------------------------------------------
+-- Storage buckets and object policies, installed only where Supabase Storage exists. A function rather
+-- than an inline block so that pgTAP can run these very statements against stand-in storage tables
+-- (the ephemeral test database has no storage schema). Re-runnable; only the migration owner may call it.
+--   public-media: public bucket. Its bytes are served by the public URL endpoints, which do not consult
+--     RLS, so there is deliberately no select policy: one would let anyone list the bucket and harvest
+--     organization and user ids from the paths.
+--   private-docs: no select policy either; bytes are reachable only through signed URLs minted
+--     server-side with the service role after the use case checked the caller.
+--   Writes in either bucket only while a pending intent row names the object and the caller may write
+--     that row. Signed uploads are checked against this policy when the URL is signed with a user's JWT.
+-- -----------------------------------------------------------------------------
+create or replace function app.files_install_storage() returns boolean
+language plpgsql set search_path = public as $$
+begin
+  if to_regclass('storage.buckets') is null or to_regclass('storage.objects') is null then
+    raise notice 'files: storage schema absent, skipping buckets and object policies (ephemeral test database)';
+    return false;
+  end if;
+  execute $q$
+    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values
+      ('public-media', 'public-media', true, 10485760,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/avif']),
+      ('private-docs', 'private-docs', false, 52428800,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'application/pdf', 'text/csv',
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+    on conflict (id) do nothing $q$;
   execute $q$ drop policy if exists files_public_media_read on storage.objects $q$;
-  execute $q$ create policy files_public_media_read on storage.objects for select to anon, authenticated
-    using (bucket_id = 'public-media') $q$;
   execute $q$ drop policy if exists files_objects_insert_intents on storage.objects $q$;
   execute $q$ create policy files_objects_insert_intents on storage.objects for insert to authenticated
     with check (bucket_id in ('public-media', 'private-docs') and app.files_object_writable(bucket_id, name)) $q$;
@@ -159,11 +237,19 @@ begin
   execute $q$ create policy files_objects_update_intents on storage.objects for update to authenticated
     using (bucket_id in ('public-media', 'private-docs') and app.files_object_writable(bucket_id, name))
     with check (bucket_id in ('public-media', 'private-docs') and app.files_object_writable(bucket_id, name)) $q$;
+  return true;
 end $$;
+revoke all on function app.files_install_storage() from public, anon, authenticated, service_role;
+select app.files_install_storage();
 
 -- -----------------------------------------------------------------------------
 -- files_finalize: pending -> ready plus FileUploaded in one transaction.
 -- Called with the user's JWT (RPC) or by a worker as the service role (auth.uid() is null then).
+-- Where Supabase Storage exists the stored object is the authority on size and type, so a direct RPC
+-- caller can neither finalize bytes that never arrived nor under-report what it uploaded.
+-- The organization quota is re-checked against that size in FinalizeUpload, not here: the plan limit
+-- lives in the application (StorageQuotaPolicy) until billing-plans exposes a storage limit key.
+-- TODO(later-storage-quota-entitlement): compare against the entitlement here as well.
 -- -----------------------------------------------------------------------------
 create or replace function public.files_finalize(
   p_file_id uuid,
@@ -176,13 +262,16 @@ language plpgsql security definer set search_path = public as $$
 declare
   v_actor uuid := auth.uid();
   v_file public.files%rowtype;
+  v_size bigint := p_size;
+  v_object jsonb;
+  v_stored_type text;
   v_max bigint;
 begin
   if v_actor is null and coalesce(auth.role(), '') = 'anon' then
     raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
   end if;
-  if p_size is null or p_size < 0 then
-    raise exception 'VALIDATION_FAILED: size must be a non-negative integer';
+  if p_size is null or p_size <= 0 then
+    raise exception 'VALIDATION_FAILED: size must be a positive integer';
   end if;
   if (p_width is not null and p_width <= 0) or (p_height is not null and p_height <= 0) then
     raise exception 'VALIDATION_FAILED: dimensions must be positive';
@@ -198,13 +287,28 @@ begin
   if v_file.status <> 'pending' then
     raise exception 'INVALID_STATE_TRANSITION: % -> ready', v_file.status;
   end if;
+  if to_regclass('storage.objects') is not null then
+    execute 'select metadata from storage.objects where bucket_id = $1 and name = $2'
+      into v_object using v_file.bucket, v_file.path;
+    if v_object is null then
+      raise exception 'FILE_OBJECT_MISSING: no object at %/%', v_file.bucket, v_file.path;
+    end if;
+    v_size := coalesce((v_object ->> 'size')::bigint, p_size);
+    v_stored_type := lower(btrim(split_part(v_object ->> 'mimetype', ';', 1)));
+    if v_stored_type is not null and v_stored_type <> lower(v_file.content_type) then
+      raise exception 'FILE_CONTENT_TYPE_MISMATCH: stored % for declared %', v_stored_type, v_file.content_type;
+    end if;
+    if v_size <= 0 then
+      raise exception 'VALIDATION_FAILED: size must be a positive integer';
+    end if;
+  end if;
   v_max := app.files_max_bytes(v_file.content_type);
-  if p_size > v_max then
-    raise exception 'FILE_TOO_LARGE: % bytes exceeds % for %', p_size, v_max, v_file.content_type;
+  if v_size > v_max then
+    raise exception 'FILE_TOO_LARGE: % bytes exceeds % for %', v_size, v_max, v_file.content_type;
   end if;
   update public.files
   set status = 'ready',
-      size_bytes = p_size,
+      size_bytes = v_size,
       width = p_width,
       height = p_height,
       checksum = p_checksum,
@@ -225,7 +329,7 @@ begin
   );
   return to_jsonb(v_file);
 end $$;
-revoke all on function public.files_finalize(uuid, bigint, integer, integer, text) from public;
+revoke all on function public.files_finalize(uuid, bigint, integer, integer, text) from public, anon;
 grant execute on function public.files_finalize(uuid, bigint, integer, integer, text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -243,5 +347,5 @@ begin
       and status in ('pending', 'ready')
   ), 0);
 end $$;
-revoke all on function public.files_quota_used(uuid) from public;
+revoke all on function public.files_quota_used(uuid) from public, anon;
 grant execute on function public.files_quota_used(uuid) to authenticated, service_role;

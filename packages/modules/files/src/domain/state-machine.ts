@@ -16,10 +16,12 @@ const TRANSITIONS: Readonly<Record<FileStatus, Partial<Record<FileTransitionEven
     deleted: {},
   };
 
+/** Guard form of `transition`: whether `event` is allowed in state `from`, without building an error. */
 export function canTransition(from: FileStatus, event: FileTransitionEvent): boolean {
   return TRANSITIONS[from][event] !== undefined;
 }
 
+/** The state `event` leads to from `from`, or `CommonErrors.InvalidStateTransition` when it is not allowed. */
 export function transition(from: FileStatus, event: FileTransitionEvent): Result<FileStatus> {
   const next = TRANSITIONS[from][event];
   return next === undefined ? err(CommonErrors.InvalidStateTransition({ from, event })) : ok(next);

@@ -6,11 +6,17 @@ import { createStorageQuotaPolicy } from '../domain/quota';
 import { createFilesTestBed, withRepositoryOverrides } from '../infrastructure/testing/test-bed';
 
 describe('GetFileQuery', () => {
-  it('returns the DTO to anyone who may read the file', async () => {
+  it('returns the DTO to anyone who may read the row, which public visibility does not widen', async () => {
     const bed = createFilesTestBed();
     const logo = await bed.uploadReady(bed.ownerA, { purpose: 'logo' });
+    expect((await bed.files.getFile.execute({ fileId: logo.id }, bed.ownerA)).ok).toBe(true);
+    // The logo's bytes are public; its row (tenant, uploader, checksum) is not.
     const asAnon = await bed.files.getFile.execute({ fileId: logo.id }, bed.anonymous);
-    expect(asAnon.ok && asAnon.value).toEqual(logo);
+    expect(!asAnon.ok && asAnon.error.code).toBe('UNAUTHENTICATED');
+    const asStranger = await bed.files.getFile.execute({ fileId: logo.id }, bed.ownerB);
+    expect(!asStranger.ok && asStranger.error.code).toBe('FORBIDDEN');
+    const asCustomer = await bed.files.getFile.execute({ fileId: logo.id }, bed.customer);
+    expect(!asCustomer.ok && asCustomer.error.code).toBe('FORBIDDEN');
     const pdf = await bed.uploadReady(bed.ownerA, {
       purpose: 'invoice_pdf',
       contentType: 'application/pdf',

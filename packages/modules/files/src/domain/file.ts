@@ -31,6 +31,8 @@ export interface StoredFileProps {
   readonly bucket: StorageBucket;
   readonly path: string;
   readonly contentType: string;
+  /** Display name the uploader supplied; never used for paths or content type decisions. */
+  readonly fileName: string | null;
   readonly sizeBytes: number;
   readonly width: number | null;
   readonly height: number | null;
@@ -44,6 +46,8 @@ export interface StoredFileProps {
   readonly createdAt: Date;
   readonly updatedAt: Date;
   readonly createdBy: UserId | null;
+  /** Last actor that changed the row; the database trigger only fills it when the write leaves it null. */
+  readonly updatedBy: UserId | null;
   readonly deletedAt: Date | null;
 }
 
@@ -54,6 +58,7 @@ export interface CreateFileInput {
   readonly organizationId: OrganizationId | null;
   readonly ownerUserId: UserId | null;
   readonly declaredSizeBytes: number;
+  readonly fileName?: string | null | undefined;
   readonly owner?: OwnerRef | undefined;
   readonly actorId: UserId | null;
   readonly now: Date;
@@ -78,6 +83,10 @@ export interface FinalizeMeta {
   readonly correlationId: string;
 }
 
+/**
+ * Checks an owner reference (`ownerType` lower snake case, 2 to 40 characters; `ownerId` 1 to 128
+ * characters once trimmed) and returns it normalised. Mirrors the `owner_type` / `owner_id` checks.
+ */
 export function validateOwnerRef(owner: OwnerRef): Result<OwnerRef> {
   if (!OWNER_TYPE_PATTERN.test(owner.ownerType)) {
     return err(FileErrors.InvalidOwner({ ownerType: owner.ownerType }));
@@ -124,6 +133,7 @@ export class StoredFile {
         bucket: input.spec.bucket,
         path: input.path,
         contentType: input.spec.contentType,
+        fileName: input.fileName ?? null,
         sizeBytes: input.declaredSizeBytes,
         width: null,
         height: null,
@@ -137,6 +147,7 @@ export class StoredFile {
         createdAt: input.now,
         updatedAt: input.now,
         createdBy: input.actorId,
+        updatedBy: input.actorId,
         deletedAt: null,
       }),
     );
@@ -203,11 +214,14 @@ export class StoredFile {
     return organizationId !== null && this.props.organizationId === organizationId;
   }
 
-  /** `pending -> ready`; records what storage reported and raises `FileUploaded`. */
+  /**
+   * `pending -> ready`; records what storage reported and raises `FileUploaded`. An empty object is not
+   * an upload: the size must be a positive integer, as it must be when the intent is requested.
+   */
   finalize(input: FinalizeInput, meta: FinalizeMeta): Result<void> {
     const next = transition(this.props.status, 'finalize');
     if (!next.ok) return next;
-    if (!Number.isInteger(input.sizeBytes) || input.sizeBytes < 0) {
+    if (!Number.isInteger(input.sizeBytes) || input.sizeBytes <= 0) {
       return err(CommonErrors.ValidationFailed({ field: 'sizeBytes', value: input.sizeBytes }));
     }
     const width = this.isImage ? positiveOrNull(input.width) : null;
@@ -220,6 +234,7 @@ export class StoredFile {
       height,
       checksum: input.checksum ?? null,
       updatedAt: meta.occurredAt,
+      updatedBy: meta.actorId ?? this.props.updatedBy,
     };
     this.events.push(
       FileUploaded.create(
@@ -244,8 +259,11 @@ export class StoredFile {
     return ok();
   }
 
-  /** Points the file at the entity that uses it (a product, an invoice, ...). */
-  attachTo(owner: OwnerRef, now: Date): Result<void> {
+  /**
+   * Points the file at the entity that uses it (a product, an invoice, ...). `actorId` is recorded as
+   * `updatedBy`; a worker without a user passes `null` and the previous value stands.
+   */
+  attachTo(owner: OwnerRef, now: Date, actorId: UserId | null = null): Result<void> {
     if (this.props.status === 'deleted') {
       return err(CommonErrors.InvalidStateTransition({ from: 'deleted', event: 'attach' }));
     }
@@ -256,15 +274,22 @@ export class StoredFile {
       ownerType: validated.value.ownerType,
       ownerId: validated.value.ownerId,
       updatedAt: now,
+      updatedBy: actorId ?? this.props.updatedBy,
     };
     return ok();
   }
 
-  /** Soft delete; the bytes go when the purge job runs. */
-  markDeleted(now: Date): Result<void> {
+  /** Soft delete; the bytes go when the purge job runs. `actorId` is recorded as `updatedBy`. */
+  markDeleted(now: Date, actorId: UserId | null = null): Result<void> {
     const next = transition(this.props.status, 'delete');
     if (!next.ok) return next;
-    this.props = { ...this.props, status: next.value, deletedAt: now, updatedAt: now };
+    this.props = {
+      ...this.props,
+      status: next.value,
+      deletedAt: now,
+      updatedAt: now,
+      updatedBy: actorId ?? this.props.updatedBy,
+    };
     return ok();
   }
 

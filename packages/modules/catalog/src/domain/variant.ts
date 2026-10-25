@@ -160,12 +160,19 @@ export function buildVariants(
   const keys = new Set<string>();
   const skus = new Set<string>();
   const barcodes = new Set<string>();
+  const draftIds = new Set<string>();
   const built: VariantProps[] = [];
   let defaults = 0;
   for (const draft of input.drafts) {
     const existing = draft.id === undefined ? undefined : byId.get(draft.id);
     if (draft.id !== undefined && existing === undefined) {
       return err(CatalogErrors.VariantNotFound({ variantId: draft.id }));
+    }
+    if (draft.id !== undefined) {
+      // two drafts for one stored variant would persist as one row in SQL but two in memory
+      if (draftIds.has(draft.id))
+        return err(CatalogErrors.DuplicateVariant({ variantId: draft.id }));
+      draftIds.add(draft.id);
     }
     const options = input.hasVariants ? normalizeOptions(draft.options ?? {}, axes) : ok({});
     if (!options.ok) return options;
@@ -220,7 +227,43 @@ export function buildVariants(
       built.push({ ...old, isActive: false, isDefault: false, updatedAt: input.now });
     }
   }
-  return ok({ axes, variants: built });
+  return ok({ axes, variants: orderVariants(built, axes) });
+}
+
+type Orderable = Pick<VariantProps, 'id' | 'isActive' | 'options' | 'createdAt'>;
+
+function axisRank(variant: Orderable, axes: readonly OptionAxis[]): number[] {
+  return axes.map((axis) => {
+    const value = variant.options[axis.name];
+    const index = value === undefined ? -1 : axis.values.findIndex((v) => fold(v) === fold(value));
+    return index === -1 ? axis.values.length : index;
+  });
+}
+
+/**
+ * The canonical order of a product's variants, shared by both adapters: active variants by the
+ * position of their option values on the axes (axis by axis), retired ones after them; ties by
+ * creation time and id. Rows written in one transaction share `created_at`, so ordering by time
+ * alone would reshuffle a product's variants on every reload.
+ */
+export function orderVariants<V extends Orderable>(
+  variants: readonly V[],
+  axes: readonly OptionAxis[],
+): V[] {
+  const ranked = variants.map((variant) => ({ variant, rank: axisRank(variant, axes) }));
+  ranked.sort((a, b) => {
+    if (a.variant.isActive !== b.variant.isActive) return a.variant.isActive ? -1 : 1;
+    if (a.variant.isActive) {
+      for (let i = 0; i < a.rank.length; i += 1) {
+        const diff = (a.rank[i] ?? 0) - (b.rank[i] ?? 0);
+        if (diff !== 0) return diff;
+      }
+    }
+    const byTime = a.variant.createdAt.getTime() - b.variant.createdAt.getTime();
+    if (byTime !== 0) return byTime;
+    return a.variant.id < b.variant.id ? -1 : a.variant.id > b.variant.id ? 1 : 0;
+  });
+  return ranked.map((entry) => entry.variant);
 }
 
 export function activeVariants(variants: readonly VariantProps[]): VariantProps[] {

@@ -1,12 +1,15 @@
-import { unwrapOrThrow } from '@pravah/kernel';
+import { CommonErrors, err, ok, unwrapOrThrow } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
-import { createFilesTestBed } from '../infrastructure/testing/test-bed';
+import { GetFileUrlUseCase } from './get-file-url';
+import { createFilesTestBed, withRepositoryOverrides } from '../infrastructure/testing/test-bed';
 
 describe('GetFileUrlUseCase', () => {
   it('returns a permanent public URL for public files, to anyone', async () => {
     const bed = createFilesTestBed();
     const file = await bed.uploadReady(bed.ownerA, { purpose: 'logo' });
+    // Anyone may have the URL of the bytes, even those who may not read the row.
+    expect((await bed.files.getFile.execute({ fileId: file.id }, bed.anonymous)).ok).toBe(false);
     const result = await bed.files.getFileUrl.execute({ fileId: file.id }, bed.anonymous);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -122,6 +125,102 @@ describe('GetFileUrlUseCase', () => {
       bed.ownerA,
     );
     expect(!unknown.ok && unknown.error.code).toBe('FILE_NOT_FOUND');
+  });
+
+  it('checks access before state, so strangers learn nothing about a file', async () => {
+    const bed = createFilesTestBed();
+    const pendingInvoice = unwrapOrThrow(
+      await bed.files.requestUpload.execute(
+        { purpose: 'invoice_pdf', contentType: 'application/pdf', sizeBytes: 1 },
+        bed.ownerA,
+      ),
+    );
+    const pendingLogo = unwrapOrThrow(
+      await bed.files.requestUpload.execute(
+        { purpose: 'logo', contentType: 'image/png', sizeBytes: 1 },
+        bed.ownerA,
+      ),
+    );
+    const deleted = await bed.uploadReady(bed.ownerA, {
+      purpose: 'invoice_pdf',
+      contentType: 'application/pdf',
+    });
+    unwrapOrThrow(await bed.files.deleteFile.execute({ fileId: deleted.id }, bed.ownerA));
+    for (const fileId of [pendingInvoice.fileId, pendingLogo.fileId, deleted.id]) {
+      const stranger = await bed.files.getFileUrl.execute({ fileId }, bed.ownerB);
+      expect(!stranger.ok && stranger.error.code).toBe('FORBIDDEN');
+      const anonymous = await bed.files.getFileUrl.execute({ fileId }, bed.anonymous);
+      expect(!anonymous.ok && anonymous.error.code).toBe('UNAUTHENTICATED');
+    }
+    // Anonymous callers get the same answer for a file that does not exist at all.
+    const unknown = await bed.files.getFileUrl.execute(
+      { fileId: '00000000-0000-4000-8000-0000000000ff' },
+      bed.anonymous,
+    );
+    expect(!unknown.ok && unknown.error.code).toBe('UNAUTHENTICATED');
+    // Members still learn the state of their own files.
+    const own = await bed.files.getFileUrl.execute({ fileId: pendingLogo.fileId }, bed.ownerA);
+    expect(!own.ok && own.error.code).toBe('FILE_NOT_READY');
+  });
+
+  it('serves public files from the public lookup without reading the row', async () => {
+    const bed = createFilesTestBed();
+    const logo = await bed.uploadReady(bed.ownerA, { purpose: 'logo' });
+    const rowless = new GetFileUrlUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        findById: () => {
+          throw new Error('public URLs must not need the row');
+        },
+      }),
+    });
+    const url = unwrapOrThrow(await rowless.execute({ fileId: logo.id }, bed.customer));
+    expect(url).toMatchObject({ fileId: logo.id, visibility: 'public', expiresAt: null });
+    // The lookup only ever describes images today; a non-image reference refuses transforms.
+    const pdfRef = new GetFileUrlUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        findPublicRef: (id) =>
+          Promise.resolve(
+            ok({
+              id,
+              ref: { bucket: 'public-media', path: 'x/doc.pdf' },
+              contentType: 'application/pdf',
+              width: null,
+              height: null,
+            }),
+          ),
+      }),
+    });
+    const refused = await pdfRef.execute(
+      { fileId: logo.id, transform: { width: 10 } },
+      bed.anonymous,
+    );
+    expect(!refused.ok && refused.error.code).toBe('FILE_INVALID_TRANSFORM');
+    const lookupDown = new GetFileUrlUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        findPublicRef: () => Promise.resolve(err(CommonErrors.Unexpected({ reason: 'db down' }))),
+      }),
+    });
+    const down = await lookupDown.execute({ fileId: logo.id }, bed.anonymous);
+    expect(!down.ok && down.error.code).toBe('UNEXPECTED');
+  });
+
+  it('still serves a public file that became ready between the lookup and the row read', async () => {
+    const bed = createFilesTestBed();
+    const logo = await bed.uploadReady(bed.ownerA, { purpose: 'logo' });
+    const stale = new GetFileUrlUseCase({
+      ...bed.files.deps,
+      repository: withRepositoryOverrides(bed.files.repository, {
+        findPublicRef: () => Promise.resolve(ok(null)),
+      }),
+    });
+    const url = unwrapOrThrow(
+      await stale.execute({ fileId: logo.id, transform: { width: 32 } }, bed.ownerA),
+    );
+    expect(url).toMatchObject({ visibility: 'public', expiresAt: null });
+    expect(url.url).toContain('width=32');
   });
 
   it('surfaces storage failures when signing', async () => {

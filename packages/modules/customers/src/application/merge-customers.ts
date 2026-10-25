@@ -2,20 +2,29 @@ import { asId, err, ok, type ActorContext, type AsyncResult } from '@pravah/kern
 import { requireCustomerAccess } from './access';
 import { PERMISSION_CUSTOMER_MANAGE, type CustomersDeps } from './deps';
 import { toCustomerDto } from './dto';
+import { parseInput } from './parse-input';
 import { CustomerErrors } from '../domain/errors';
 import { planMerge } from '../domain/merge';
-import { type CustomerDto, type MergeCustomersInput } from '../contracts';
+import {
+  MergeCustomersInputSchema,
+  type CustomerDto,
+  type MergeCustomersInput,
+} from '../contracts';
 
 /**
  * Merges losers into a survivor: field precedence from `planMerge`, then one unit of work repoints every
- * `customer_id` reference, retires the losers, re-sums stats and appends `CustomerMerged`.
+ * `customer_id` reference, retires the losers, re-sums stats and appends `CustomerMerged`. The plan
+ * carries the versions it was computed from, so an edit that lands in between fails with `CONFLICT`.
  */
 export class MergeCustomersUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: MergeCustomersInput, ctx: ActorContext): AsyncResult<CustomerDto> {
+  async execute(rawInput: MergeCustomersInput, ctx: ActorContext): AsyncResult<CustomerDto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_MANAGE);
     if (!access.ok) return access;
+    const parsed = parseInput(MergeCustomersInputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const ids = [input.survivorId, ...input.loserIds].map((id) => asId<'CustomerId'>(id));
     const found = await this.deps.customers.findByIds(access.value, ids);
     if (!found.ok) return found;

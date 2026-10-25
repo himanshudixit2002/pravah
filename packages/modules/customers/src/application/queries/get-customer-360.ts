@@ -1,9 +1,14 @@
 import { asId, ok, type ActorContext, type AsyncResult } from '@pravah/kernel';
-import { type Customer360Dto, type GetCustomer360Input } from '../../contracts';
+import {
+  GetCustomer360InputSchema,
+  type Customer360Dto,
+  type GetCustomer360Input,
+} from '../../contracts';
 import { requireCustomerAccess } from '../access';
 import { PERMISSION_CUSTOMER_VIEW, type CustomersDeps } from '../deps';
 import { toAddressDto, toCustomerDto, toSegmentRefDto, toStatsDto } from '../dto';
 import { loadCustomer } from '../load-customer';
+import { parseInput } from '../parse-input';
 import { segmentFactsOf, segmentsMatching } from '../../domain/facts';
 import { Segment } from '../../domain/segment';
 import { emptyStats } from '../../domain/stats';
@@ -12,9 +17,12 @@ import { emptyStats } from '../../domain/stats';
 export class GetCustomer360Query {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: GetCustomer360Input, ctx: ActorContext): AsyncResult<Customer360Dto> {
+  async execute(rawInput: GetCustomer360Input, ctx: ActorContext): AsyncResult<Customer360Dto> {
     const access = requireCustomerAccess(ctx, PERMISSION_CUSTOMER_VIEW);
     if (!access.ok) return access;
+    const parsed = parseInput(GetCustomer360InputSchema, rawInput);
+    if (!parsed.ok) return parsed;
+    const input = parsed.value;
     const customer = await loadCustomer(this.deps.customers, access.value, asId(input.customerId));
     if (!customer.ok) return customer;
     const [addresses, stats, segments] = await Promise.all([

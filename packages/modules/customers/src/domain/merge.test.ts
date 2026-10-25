@@ -94,4 +94,26 @@ describe('planMerge', () => {
     const notesEmpty = planMerge(props(), [props()]);
     expect(notesEmpty.ok && notesEmpty.value.profile.notes).toBeNull();
   });
+
+  it('refuses to drop notes that no longer fit instead of truncating them', () => {
+    const long = planMerge(props({ notes: 'a'.repeat(3000) }), [
+      props({ notes: 'b'.repeat(2000) }),
+    ]);
+    expect(!long.ok && long.error.code).toBe('CUSTOMER_MERGE_INVALID');
+    expect(!long.ok && long.error.details).toMatchObject({ max: 5000, length: 5001 });
+    const fits = planMerge(props({ notes: 'a'.repeat(2999) }), [
+      props({ notes: 'b'.repeat(2000) }),
+    ]);
+    expect(fits.ok && fits.value.profile.notes?.length).toBe(5000);
+  });
+
+  it('records the version of every row it planned from', () => {
+    const survivor = props({ version: 4 });
+    const loser = props({ version: 7 });
+    const plan = planMerge(survivor, [loser]);
+    expect(plan.ok && plan.value.expectedVersions).toEqual({
+      [survivor.id]: 4,
+      [loser.id]: 7,
+    });
+  });
 });

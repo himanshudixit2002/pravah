@@ -1,8 +1,6 @@
 import { type EventPublisher } from '@pravah/events';
 import {
   CommonErrors,
-  decodeCursor,
-  encodeCursor,
   err,
   ok,
   pageFromRows,
@@ -10,14 +8,10 @@ import {
   type OrganizationId,
   type Page,
 } from '@pravah/kernel';
+import { decodeFileCursor, encodeFileCursor, type FileCursor } from './file-cursor';
 import { StoredFile, type StoredFileProps } from '../domain/file';
-import { type FileRepository, type OwnerFilesQuery } from '../domain/ports';
+import { type FileRepository, type OwnerFilesQuery, type PublicFileRef } from '../domain/ports';
 import { type FileId } from '../domain/types';
-
-interface Cursor {
-  readonly createdAt: string;
-  readonly id: string;
-}
 
 const noopPublisher: EventPublisher = { publish: () => Promise.resolve() };
 
@@ -26,9 +20,18 @@ function newestFirst(a: StoredFileProps, b: StoredFileProps): number {
   return byTime !== 0 ? byTime : b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
 }
 
-function isAfterCursor(row: StoredFileProps, cursor: Cursor): boolean {
-  const createdAt = row.createdAt.toISOString();
-  return createdAt < cursor.createdAt || (createdAt === cursor.createdAt && row.id < cursor.id);
+/** In memory every timestamp is a `Date` (milliseconds), so comparing instants is exact here. */
+function isAfterCursor(row: StoredFileProps, cursor: FileCursor): boolean {
+  const createdAt = row.createdAt.getTime();
+  const at = Date.parse(cursor.createdAt);
+  return createdAt < at || (createdAt === at && row.id < cursor.id);
+}
+
+function oldestFirst(rows: { row: StoredFileProps; at: number }[], limit: number): StoredFile[] {
+  return rows
+    .sort((a, b) => a.at - b.at)
+    .slice(0, limit)
+    .map(({ row }) => StoredFile.rehydrate(row));
 }
 
 /** Map-backed repository with the same semantics as the SQL: unique path, version bumps, quota sum. */
@@ -53,6 +56,25 @@ export class InMemoryFileRepository implements FileRepository {
   findById(id: FileId): AsyncResult<StoredFile | null> {
     const props = this.rows.get(id);
     return Promise.resolve(ok(props === undefined ? null : StoredFile.rehydrate(props)));
+  }
+
+  findPublicRef(id: FileId): AsyncResult<PublicFileRef | null> {
+    const row = this.rows.get(id);
+    const isPublic =
+      row?.visibility === 'public' && row.status === 'ready' && row.deletedAt === null;
+    return Promise.resolve(
+      ok(
+        isPublic
+          ? {
+              id: row.id,
+              ref: { bucket: row.bucket, path: row.path },
+              contentType: row.contentType,
+              width: row.width,
+              height: row.height,
+            }
+          : null,
+      ),
+    );
   }
 
   async finalize(file: StoredFile): AsyncResult<StoredFile> {
@@ -91,7 +113,7 @@ export class InMemoryFileRepository implements FileRepository {
   }
 
   listForOwner(query: OwnerFilesQuery): AsyncResult<Page<StoredFile>> {
-    const cursor = query.page.cursor === undefined ? null : decodeCursor<Cursor>(query.page.cursor);
+    const cursor = query.page.cursor === undefined ? null : decodeFileCursor(query.page.cursor);
     if (query.page.cursor !== undefined && cursor === null) {
       return Promise.resolve(err(CommonErrors.ValidationFailed({ field: 'cursor' })));
     }
@@ -112,7 +134,7 @@ export class InMemoryFileRepository implements FileRepository {
       ok(
         pageFromRows(matching, query.page.limit, (file) => {
           const s = file.snapshot();
-          return encodeCursor({ createdAt: s.createdAt.toISOString(), id: s.id });
+          return encodeFileCursor({ createdAt: s.createdAt.toISOString(), id: s.id });
         }),
       ),
     );
@@ -134,18 +156,23 @@ export class InMemoryFileRepository implements FileRepository {
   }
 
   listDeletedBefore(cutoff: Date, limit: number): AsyncResult<readonly StoredFile[]> {
-    const rows = [...this.rows.values()]
-      .flatMap((row) =>
-        row.status === 'deleted' &&
-        row.deletedAt !== null &&
-        row.deletedAt.getTime() <= cutoff.getTime()
-          ? [{ row, at: row.deletedAt.getTime() }]
-          : [],
-      )
-      .sort((a, b) => a.at - b.at)
-      .slice(0, limit)
-      .map(({ row }) => StoredFile.rehydrate(row));
-    return Promise.resolve(ok(rows));
+    const rows = [...this.rows.values()].flatMap((row) =>
+      row.status === 'deleted' &&
+      row.deletedAt !== null &&
+      row.deletedAt.getTime() <= cutoff.getTime()
+        ? [{ row, at: row.deletedAt.getTime() }]
+        : [],
+    );
+    return Promise.resolve(ok(oldestFirst(rows, limit)));
+  }
+
+  listPendingBefore(cutoff: Date, limit: number): AsyncResult<readonly StoredFile[]> {
+    const rows = [...this.rows.values()].flatMap((row) =>
+      row.status === 'pending' && row.createdAt.getTime() <= cutoff.getTime()
+        ? [{ row, at: row.createdAt.getTime() }]
+        : [],
+    );
+    return Promise.resolve(ok(oldestFirst(rows, limit)));
   }
 
   remove(ids: readonly FileId[]): AsyncResult<number> {

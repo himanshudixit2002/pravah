@@ -34,9 +34,13 @@ function toSupabaseTransform(transform: ImageTransform): SupabaseTransform {
 }
 
 /**
- * `FileStorage` over Supabase Storage. Buckets `public-media` and `private-docs` are created by the
- * migration; bucket-level MIME and size limits back up the application matrix. Per-request `maxBytes`
- * cannot be attached to a Supabase signed upload URL, so `FinalizeUpload` re-checks the stored size.
+ * `FileStorage` over Supabase Storage. Construct it with the service-role client (server-only): the
+ * `private-docs` bucket has no read policy, so only the service role can sign its download URLs and read
+ * its objects' metadata. The use cases have already checked the caller and written the row under RLS
+ * before they ask for a URL. Buckets `public-media` and `private-docs` are created by the migration;
+ * bucket-level MIME and size limits back up the application matrix. Per-request `maxBytes` cannot be
+ * attached to a Supabase signed upload URL, so `FinalizeUpload` (and `files_finalize`) re-check the size
+ * storage actually holds.
  */
 export class SupabaseFileStorage implements FileStorage {
   constructor(

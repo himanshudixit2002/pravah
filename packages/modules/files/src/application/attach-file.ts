@@ -15,7 +15,7 @@ export class AttachFileUseCase {
     const file = loaded.value;
     const access = requireWriteAccess(ctx, file);
     if (!access.ok) return access;
-    const attached = file.attachTo(input.owner, ctx.clock.now());
+    const attached = file.attachTo(input.owner, ctx.clock.now(), ctx.actorId);
     if (!attached.ok) return attached;
     const saved = await this.deps.repository.save(file);
     if (!saved.ok) return saved;

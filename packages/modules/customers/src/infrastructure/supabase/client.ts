@@ -62,7 +62,6 @@ export const FUNCTIONS = {
   inSegment: 'customers_in_segment',
   facts: 'customers_facts',
   recordSalesFact: 'customers_record_sales_fact',
-  contactExists: 'customers_contact_exists',
   startLink: 'customers_start_link',
   confirmLink: 'customers_confirm_link',
   linkByQr: 'customers_link_by_qr',

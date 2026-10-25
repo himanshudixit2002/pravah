@@ -89,7 +89,8 @@ describe('files module', () => {
   it('composes over a supabase client and accepts overrides', () => {
     const fake = createFakeSupabase({});
     const module = createSupabaseFiles({
-      client: fake.client,
+      storageClient: fake.client,
+      dbClient: fake.client,
       ids: new SequentialIdGenerator(),
       clock: new FixedClock(),
       config: { purgeGraceSeconds: 1 },

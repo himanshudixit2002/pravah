@@ -1,7 +1,12 @@
 import { asId, ok, requireActor, type ActorContext, type AsyncResult } from '@pravah/kernel';
 import { type CustomersDeps } from './deps';
+import { parseInput } from './parse-input';
 import { startVerification } from './start-verification';
-import { type LinkByInvoiceQrInput, type QrLinkDto } from '../contracts';
+import {
+  LinkByInvoiceQrInputSchema,
+  type LinkByInvoiceQrInput,
+  type QrLinkDto,
+} from '../contracts';
 
 /**
  * Used by rewards claims after the sales module verified the invoice QR signature. Links immediately
@@ -11,12 +16,14 @@ import { type LinkByInvoiceQrInput, type QrLinkDto } from '../contracts';
 export class LinkByInvoiceQrUseCase {
   constructor(private readonly deps: CustomersDeps) {}
 
-  async execute(input: LinkByInvoiceQrInput, ctx: ActorContext): AsyncResult<QrLinkDto> {
+  async execute(rawInput: LinkByInvoiceQrInput, ctx: ActorContext): AsyncResult<QrLinkDto> {
     const actor = requireActor(ctx);
     if (!actor.ok) return actor;
+    const input = parseInput(LinkByInvoiceQrInputSchema, rawInput);
+    if (!input.ok) return input;
     const outcome = await this.deps.links.linkByQr(
       actor.value,
-      asId(input.customerId),
+      asId(input.value.customerId),
       'invoice_qr',
       {
         actorId: actor.value,

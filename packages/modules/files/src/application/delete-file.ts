@@ -13,7 +13,7 @@ export class DeleteFileUseCase {
     const file = loaded.value;
     const access = requireWriteAccess(ctx, file);
     if (!access.ok) return access;
-    const deleted = file.markDeleted(ctx.clock.now());
+    const deleted = file.markDeleted(ctx.clock.now(), ctx.actorId);
     if (!deleted.ok) return deleted;
     const saved = await this.deps.repository.save(file);
     if (!saved.ok) return saved;

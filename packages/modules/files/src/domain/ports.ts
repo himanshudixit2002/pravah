@@ -52,6 +52,18 @@ export interface FileStorage {
   copy(from: ObjectRef, to: ObjectRef): AsyncResult<void>;
 }
 
+/**
+ * What anyone may learn about a public, ready file: enough to build its URL and size an `<img>`, nothing
+ * about the tenant or the uploader. Served by a lookup that never exposes the row itself.
+ */
+export interface PublicFileRef {
+  readonly id: FileId;
+  readonly ref: ObjectRef;
+  readonly contentType: string;
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
 export interface OwnerFilesQuery {
   readonly organizationId: OrganizationId;
   readonly ownerType: string;
@@ -68,7 +80,13 @@ export interface OwnerFilesQuery {
  */
 export interface FileRepository {
   insert(file: StoredFile): AsyncResult<void>;
+  /** The row, or `null` when it does not exist or the caller may not read it (RLS in Supabase). */
   findById(id: FileId): AsyncResult<StoredFile | null>;
+  /**
+   * The public fields of a `public`, `ready`, not deleted file, for any caller including anonymous ones;
+   * `null` for every other file. Rows stay private to their tenant (`files_public_ref` in SQL).
+   */
+  findPublicRef(id: FileId): AsyncResult<PublicFileRef | null>;
   finalize(file: StoredFile): AsyncResult<StoredFile>;
   /** Optimistic concurrency on `version`; a stale file returns `CommonErrors.Conflict`. */
   save(file: StoredFile): AsyncResult<StoredFile>;
@@ -77,6 +95,11 @@ export interface FileRepository {
   quotaUsed(organizationId: OrganizationId): AsyncResult<number>;
   /** Soft-deleted files whose grace period has passed, oldest first. */
   listDeletedBefore(cutoff: Date, limit: number): AsyncResult<readonly StoredFile[]>;
+  /**
+   * Upload intents still `pending` and created before `cutoff`, oldest first: the client never finalized,
+   * so whatever bytes landed were never validated and the declared size still reserves quota.
+   */
+  listPendingBefore(cutoff: Date, limit: number): AsyncResult<readonly StoredFile[]>;
   /** Hard-deletes rows the purge job has already removed from storage. Returns the count removed. */
   remove(ids: readonly FileId[]): AsyncResult<number>;
 }

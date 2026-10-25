@@ -62,9 +62,12 @@ export interface Gstr1Summary {
   readonly period: TaxPeriod;
   readonly b2b: readonly Gstr1B2bGroup[];
   readonly b2cl: readonly Gstr1B2clGroup[];
+  /** Table 7: small B2C supplies per place of supply and rate, net of their credit and debit notes. */
   readonly b2cs: readonly Gstr1B2csRow[];
   readonly exports: readonly Gstr1Document[];
+  /** Table 9B registered: notes on B2B supplies, grouped by the recipient's GSTIN. */
   readonly cdnr: readonly Gstr1B2bGroup[];
+  /** Table 9B unregistered: notes on B2CL supplies and exports only. */
   readonly cdnur: readonly Gstr1Document[];
   readonly nil: readonly Gstr1NilRow[];
   readonly hsn: HsnSummary;
@@ -111,7 +114,12 @@ function nilSupplyType(entry: GstLedgerEntry): NilSupplyType {
   return registered ? 'INTRAB2B' : 'INTRAB2C';
 }
 
-/** GSTR-1 for one period from the ledger: sections by counterparty type, aggregated B2CS, notes, nil table, HSN. */
+/**
+ * GSTR-1 for one period from the ledger: sections by counterparty type, aggregated B2CS, notes, nil
+ * table, HSN. A note follows the section of the supply it amends: B2B notes go to CDNR, B2CL and export
+ * notes to CDNUR, notes on small B2C supplies are netted into B2CS (they have no CDNUR type) and notes
+ * on nil-rated or exempt supplies only adjust the nil table.
+ */
 export function buildGstr1Summary(
   period: TaxPeriod,
   entries: readonly GstLedgerEntry[],
@@ -142,21 +150,24 @@ export function buildGstr1Summary(
       placeOfSupply,
       documents: docs.map(toDocument).sort(byNumber),
     }));
-  const b2cs = buildB2cs(invoices.filter((e) => e.supplyCategory === 'b2cs'));
+  const b2cs = buildB2cs(
+    scoped.filter((e) => e.supplyCategory === 'b2cs'),
+    currency,
+  );
   const exports = invoices
     .filter((e) => e.supplyCategory === 'export')
     .map(toDocument)
     .sort(byNumber);
   const cdnr = [
     ...groupBy(
-      notes.filter((e) => e.counterpartyGstin !== null),
+      notes.filter((e) => e.supplyCategory === 'b2b'),
       (e) => e.counterpartyGstin ?? '',
     ).entries(),
   ]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([gstin, docs]) => ({ gstin, documents: docs.map(toDocument).sort(byNumber) }));
   const cdnur = notes
-    .filter((e) => e.counterpartyGstin === null)
+    .filter((e) => e.supplyCategory === 'b2cl' || e.supplyCategory === 'export')
     .map(toDocument)
     .sort(byNumber);
   const nil = buildNil(scoped, currency);
@@ -192,16 +203,18 @@ export function buildGstr1Summary(
   };
 }
 
-function buildB2cs(invoices: readonly GstLedgerEntry[]): Gstr1B2csRow[] {
+/** Invoices add, debit notes add, credit notes subtract: table 7 reports the net per POS and rate. */
+function buildB2cs(entries: readonly GstLedgerEntry[], currency: string): Gstr1B2csRow[] {
   const rows = new Map<string, Gstr1B2csRow>();
-  for (const entry of invoices) {
+  for (const entry of entries) {
     const supplyType = entry.isInterState ? 'INTER' : 'INTRA';
     const placeOfSupply = entry.placeOfSupply ?? '';
     for (const bucket of entry.rateBuckets) {
       if (bucket.kind !== 'taxable') continue;
       const key = `${placeOfSupply}|${supplyType}|${bucket.rateBasisPoints}`;
-      const existing = rows.get(key);
-      const heads = existing ? addHeads(existing, bucket) : { ...bucket };
+      const base = rows.get(key) ?? zeroHeads(currency);
+      const heads =
+        entry.documentType === 'credit_note' ? subtractHeads(base, bucket) : addHeads(base, bucket);
       rows.set(key, {
         ...heads,
         placeOfSupply,

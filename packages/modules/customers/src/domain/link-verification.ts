@@ -90,6 +90,23 @@ export function createLinkVerification(input: CreateLinkVerificationInput): Link
   };
 }
 
+/**
+ * What the store keeps: expiry and attempts capped at the platform maximums whatever the caller asked,
+ * as `customers_start_link` does in SQL.
+ */
+export function capVerification(
+  verification: LinkVerificationProps,
+  now: Date,
+): LinkVerificationProps {
+  const latest = now.getTime() + OTP_TTL_SECONDS * 1000;
+  return {
+    ...verification,
+    expiresAt:
+      verification.expiresAt.getTime() > latest ? new Date(latest) : verification.expiresAt,
+    maxAttempts: Math.min(Math.max(verification.maxAttempts, 1), MAX_OTP_ATTEMPTS),
+  };
+}
+
 export type OtpCheck =
   | { readonly outcome: 'verified'; readonly verification: LinkVerificationProps }
   | {

@@ -1,36 +1,42 @@
 import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   CommonErrors,
-  decodeCursor,
-  encodeCursor,
   err,
   ok,
   pageFromRows,
+  pageOf,
   type AsyncResult,
   type OrganizationId,
   type Page,
 } from '@pravah/kernel';
 import { z } from 'zod';
-import { fileToInsertRow, fileToUpdateRow, parseFileRow, parseFileRows } from './rows';
+import { decodeFileCursor, encodeFileCursor } from './file-cursor';
+import {
+  fileToInsertRow,
+  fileToUpdateRow,
+  parseFileRow,
+  parseFileRows,
+  parsePublicFileRef,
+  parseRawFileRows,
+  rowToFile,
+} from './rows';
 import { mapSupabaseError, type PostgrestResult } from './supabase-errors';
 import { type StoredFile } from '../domain/file';
-import { type FileRepository, type OwnerFilesQuery } from '../domain/ports';
+import { type FileRepository, type OwnerFilesQuery, type PublicFileRef } from '../domain/ports';
 import { type FileId } from '../domain/types';
 
 export const FILES_TABLE = 'files';
 export const RPC_FILES_FINALIZE = 'files_finalize';
 export const RPC_FILES_QUOTA_USED = 'files_quota_used';
-
-interface Cursor {
-  readonly createdAt: string;
-  readonly id: string;
-}
+export const RPC_FILES_PUBLIC_REF = 'files_public_ref';
 
 const QuotaSchema = z.coerce.number().int().nonnegative();
 
 /**
- * `FileRepository` over PostgREST. Single-row writes go through the table under RLS; `finalize` calls
- * the `files_finalize` SQL function so the status change and the `FileUploaded` outbox row commit together.
+ * `FileRepository` over PostgREST. Construct it with the caller's client (user JWT) so Row Level
+ * Security applies to every row read and write and `files_finalize` checks the caller; only workers
+ * (the purge job) pass the service-role client. Single-row writes go through the table; `finalize`
+ * calls `files_finalize` so the status change and the `FileUploaded` outbox row commit together.
  */
 export class SupabaseFileRepository implements FileRepository {
   constructor(private readonly client: SupabaseClient) {}
@@ -49,6 +55,14 @@ export class SupabaseFileRepository implements FileRepository {
     if (res.error !== null) return err(mapSupabaseError(res.error, { op: 'files.findById', id }));
     if (res.data === null || res.data === undefined) return ok(null);
     return parseFileRow(res.data);
+  }
+
+  async findPublicRef(id: FileId): AsyncResult<PublicFileRef | null> {
+    const res: PostgrestResult = await this.client.rpc(RPC_FILES_PUBLIC_REF, { p_file_id: id });
+    if (res.error !== null) {
+      return err(mapSupabaseError(res.error, { op: 'files.findPublicRef', id }));
+    }
+    return parsePublicFileRef(res.data);
   }
 
   async finalize(file: StoredFile): AsyncResult<StoredFile> {
@@ -84,7 +98,7 @@ export class SupabaseFileRepository implements FileRepository {
   }
 
   async listForOwner(query: OwnerFilesQuery): AsyncResult<Page<StoredFile>> {
-    const cursor = query.page.cursor === undefined ? null : decodeCursor<Cursor>(query.page.cursor);
+    const cursor = query.page.cursor === undefined ? null : decodeFileCursor(query.page.cursor);
     if (query.page.cursor !== undefined && cursor === null) {
       return err(CommonErrors.ValidationFailed({ field: 'cursor' }));
     }
@@ -97,6 +111,7 @@ export class SupabaseFileRepository implements FileRepository {
     if (query.purpose !== undefined) builder = builder.eq('purpose', query.purpose);
     if (query.includeDeleted !== true) builder = builder.neq('status', 'deleted');
     if (cursor !== null) {
+      // Both values were validated (ISO timestamp, uuid), so nothing can widen the filter.
       builder = builder.or(
         `created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.lt.${cursor.id})`,
       );
@@ -106,14 +121,12 @@ export class SupabaseFileRepository implements FileRepository {
       .order('id', { ascending: false })
       .limit(query.page.limit + 1);
     if (res.error !== null) return err(mapSupabaseError(res.error, { op: 'files.listForOwner' }));
-    const rows = parseFileRows(res.data ?? []);
+    const rows = parseRawFileRows(res.data ?? []);
     if (!rows.ok) return rows;
-    return ok(
-      pageFromRows(rows.value, query.page.limit, (file) => {
-        const s = file.snapshot();
-        return encodeCursor({ createdAt: s.createdAt.toISOString(), id: s.id });
-      }),
+    const page = pageFromRows(rows.value, query.page.limit, (row) =>
+      encodeFileCursor({ createdAt: row.created_at, id: row.id }),
     );
+    return ok(pageOf(page.items.map(rowToFile), page.nextCursor));
   }
 
   async quotaUsed(organizationId: OrganizationId): AsyncResult<number> {
@@ -137,6 +150,19 @@ export class SupabaseFileRepository implements FileRepository {
       .limit(limit);
     if (res.error !== null)
       return err(mapSupabaseError(res.error, { op: 'files.listDeletedBefore' }));
+    return parseFileRows(res.data ?? []);
+  }
+
+  async listPendingBefore(cutoff: Date, limit: number): AsyncResult<readonly StoredFile[]> {
+    const res: PostgrestResult = await this.client
+      .from(FILES_TABLE)
+      .select('*')
+      .eq('status', 'pending')
+      .lte('created_at', cutoff.toISOString())
+      .order('created_at', { ascending: true })
+      .limit(limit);
+    if (res.error !== null)
+      return err(mapSupabaseError(res.error, { op: 'files.listPendingBefore' }));
     return parseFileRows(res.data ?? []);
   }
 

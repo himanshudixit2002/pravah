@@ -10,6 +10,7 @@ import {
   normalizeOptions,
   normalizeSku,
   optionsKey,
+  orderVariants,
   validateOptionAxes,
   variantNameFromOptions,
   type OptionAxis,
@@ -211,5 +212,73 @@ describe('buildVariants', () => {
     expect(activeVariants(second.value.variants)).toHaveLength(1);
     expect(defaultVariant(second.value.variants)?.id).toBe(medium.id);
     expect(defaultVariant([])).toBeNull();
+  });
+});
+
+describe('variant identity and order', () => {
+  it('refuses two drafts that claim the same stored variant', () => {
+    const first = buildVariants({
+      hasVariants: true,
+      optionAxes: [SIZE],
+      drafts: [aVariantDraft({ sku: 'T-S', options: { Size: 'S' } })],
+      existing: [],
+      newId,
+      now: NOW,
+    });
+    if (!first.ok) throw new Error('setup');
+    const id = first.value.variants[0]?.id;
+    expect(
+      buildVariants({
+        hasVariants: true,
+        optionAxes: [SIZE],
+        drafts: [
+          aVariantDraft({ id, sku: 'T-S', options: { Size: 'S' } }),
+          aVariantDraft({ id, sku: 'T-M', options: { Size: 'M' } }),
+        ],
+        existing: first.value.variants,
+        newId,
+        now: NOW,
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'CATALOG_DUPLICATE_VARIANT' } });
+  });
+
+  it('orders active variants by axis values, then retired ones, independent of input order', () => {
+    const built = buildVariants({
+      hasVariants: true,
+      optionAxes: [SIZE, COLOR],
+      drafts: [
+        aVariantDraft({ sku: 'M-B', options: { Size: 'M', Color: 'Blue' } }),
+        aVariantDraft({ sku: 'S-B', options: { Size: 'S', Color: 'Blue' } }),
+        aVariantDraft({ sku: 'M-R', options: { Size: 'M', Color: 'Red' } }),
+        aVariantDraft({ sku: 'S-R', options: { Size: 'S', Color: 'Red' } }),
+      ],
+      existing: [],
+      newId,
+      now: NOW,
+    });
+    if (!built.ok) throw new Error('setup');
+    expect(built.value.variants.map((v) => v.sku)).toEqual(['S-R', 'S-B', 'M-R', 'M-B']);
+    expect(built.value.variants.find((v) => v.isDefault)?.sku).toBe('M-B');
+    const later = new Date('2026-04-02T09:00:00.000Z');
+    const shrunk = buildVariants({
+      hasVariants: true,
+      optionAxes: [SIZE, COLOR],
+      drafts: [aVariantDraft({ sku: 'M-R', options: { Size: 'M', Color: 'Red' } })],
+      existing: built.value.variants,
+      newId,
+      now: later,
+    });
+    if (!shrunk.ok) throw new Error('setup');
+    // retired variants follow by creation time, then id (here: the order they were drafted in)
+    expect(shrunk.value.variants.map((v) => [v.sku, v.isActive])).toEqual([
+      ['M-R', true],
+      ['M-B', false],
+      ['S-B', false],
+      ['S-R', false],
+    ]);
+    const reversed = [...built.value.variants].reverse();
+    expect(orderVariants(reversed, [SIZE, COLOR]).map((v) => v.sku)).toEqual(
+      built.value.variants.map((v) => v.sku),
+    );
   });
 });

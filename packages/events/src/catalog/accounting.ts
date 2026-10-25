@@ -21,4 +21,14 @@ export const PeriodLocked = defineEvent(
   z.object({ organizationId: UuidSchema, periodId: UuidSchema, lockedAt: IsoDateTimeSchema }),
 );
 
-export const accountingEvents = { JournalPosted, PeriodLocked } as const;
+/**
+ * A locked period was reopened for adjustments. Sensitive like `PeriodLocked` (audit trail) and the
+ * accountant workspace flags organisations with unlocked past periods.
+ */
+export const PeriodUnlocked = defineEvent(
+  'PeriodUnlocked',
+  1,
+  z.object({ organizationId: UuidSchema, periodId: UuidSchema, unlockedAt: IsoDateTimeSchema }),
+);
+
+export const accountingEvents = { JournalPosted, PeriodLocked, PeriodUnlocked } as const;

@@ -24,3 +24,13 @@ blob-report
 android
 ios
 .locks
+
+# Keys and private settings stay on this Mac.
+*.pem
+*.p12
+*.p8
+*.key
+*.jks
+*.keystore
+serviceAccountKey*.json
+*service-account*.json

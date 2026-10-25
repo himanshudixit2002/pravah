@@ -15,13 +15,53 @@ language sql immutable as $$
   select to_tsvector('simple', coalesce(p_name, '') || ' ' || coalesce(array_to_string(p_tags, ' '), ''))
 $$;
 
+-- Wholesale tiers are [{"minQty": 10, "priceMinor": 9500}]: at most ten, whole positive quantities in
+-- strictly increasing order, whole non-negative prices that stay exact as JSON numbers (2^53 - 1),
+-- the shape validatePricing enforces in TS.
+create or replace function app.catalog_tiers_valid(p_tiers jsonb) returns boolean
+language plpgsql immutable as $$
+declare
+  v_tier jsonb;
+  v_previous numeric := 0;
+  v_qty numeric;
+  v_price numeric;
+begin
+  if p_tiers is null or jsonb_typeof(p_tiers) <> 'array' or jsonb_array_length(p_tiers) > 10 then
+    return false;
+  end if;
+  for v_tier in select * from jsonb_array_elements(p_tiers) loop
+    if jsonb_typeof(v_tier) <> 'object' or jsonb_typeof(v_tier -> 'minQty') is distinct from 'number'
+       or jsonb_typeof(v_tier -> 'priceMinor') is distinct from 'number' then
+      return false;
+    end if;
+    v_qty := (v_tier ->> 'minQty')::numeric;
+    v_price := (v_tier ->> 'priceMinor')::numeric;
+    if v_qty <> trunc(v_qty) or v_qty <= v_previous or v_price <> trunc(v_price) or v_price < 0
+       or v_price > 9007199254740991 then
+      return false;
+    end if;
+    v_previous := v_qty;
+  end loop;
+  return true;
+end $$;
+
+-- No wholesale price may exceed the MRP printed on the pack (selling <= MRP extends to every tier).
+create or replace function app.catalog_tiers_within(p_tiers jsonb, p_mrp bigint) returns boolean
+language sql immutable as $$
+  select p_mrp is null or not exists (
+    select 1
+    from jsonb_array_elements(case when jsonb_typeof(p_tiers) = 'array' then p_tiers else '[]'::jsonb end) t(x)
+    where case when jsonb_typeof(t.x -> 'priceMinor') = 'number' then (t.x ->> 'priceMinor')::numeric > p_mrp else false end)
+$$;
+
 create table public.product_categories (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations (id) on delete cascade,
-  parent_id uuid references public.product_categories (id) on delete restrict,
+  parent_id uuid,
   name text not null check (length(name) between 1 and 120),
   slug text not null check (length(slug) <= 120 and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
-  -- ids from the root to this node joined by "/": a subtree is one prefix match
+  -- ids from the root to this node joined by "/": a subtree is one prefix match. Derived from the
+  -- parent by the trigger app.catalog_guard_category_tree, never trusted from the writer.
   path text not null,
   depth integer not null check (depth between 1 and 4),
   sort_order integer not null default 0,
@@ -33,7 +73,11 @@ create table public.product_categories (
   updated_at timestamptz not null default now(),
   created_by uuid,
   updated_by uuid,
-  deleted_at timestamptz
+  deleted_at timestamptz,
+  -- target of the composite foreign keys below and on products: references never cross tenants
+  constraint product_categories_organization_id_id_key unique (organization_id, id),
+  constraint product_categories_parent_same_org_fkey foreign key (organization_id, parent_id)
+    references public.product_categories (organization_id, id)
 );
 comment on table public.product_categories is 'Per-organization category tree (materialised path, at most four levels).';
 create unique index product_categories_organization_id_parent_id_slug_idx
@@ -52,7 +96,7 @@ create table public.products (
   slug text not null check (length(slug) <= 120 and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
   description text check (description is null or length(description) <= 20000),
   status text not null default 'active' check (status in ('draft', 'active', 'archived')),
-  category_id uuid references public.product_categories (id) on delete set null,
+  category_id uuid,
   tags text[] not null default '{}',
   hsn_sac text check (hsn_sac is null or hsn_sac ~ '^[0-9]{4,8}$'),
   tax_rate_bp integer not null default 0 check (tax_rate_bp between 0 and 10000),
@@ -74,6 +118,10 @@ create table public.products (
   updated_by uuid,
   deleted_at timestamptz,
   unique (organization_id, slug),
+  constraint products_organization_id_id_key unique (organization_id, id),
+  -- a product's category always belongs to the same organization
+  constraint products_category_same_org_fkey foreign key (organization_id, category_id)
+    references public.product_categories (organization_id, id) on delete set null (category_id),
   -- archived is the soft-deleted state: the plan limit and listings count live rows only
   constraint products_archived_consistent check ((status = 'archived') = (deleted_at is not null)),
   constraint products_published_requires_active check (not is_published or status = 'active'),
@@ -96,7 +144,7 @@ select app.add_standard_triggers('public.products');
 
 create table public.product_variants (
   id uuid primary key default gen_random_uuid(),
-  product_id uuid not null references public.products (id) on delete cascade,
+  product_id uuid not null,
   organization_id uuid not null references public.organizations (id) on delete cascade,
   -- null for the default variant of a product without options
   name text check (name is null or length(name) <= 200),
@@ -119,7 +167,15 @@ create table public.product_variants (
   updated_at timestamptz not null default now(),
   created_by uuid,
   updated_by uuid,
-  constraint product_variants_selling_within_mrp check (mrp_minor is null or selling_minor <= mrp_minor)
+  -- a variant always belongs to a product of its own organization
+  constraint product_variants_product_same_org_fkey foreign key (organization_id, product_id)
+    references public.products (organization_id, id) on delete cascade,
+  constraint product_variants_selling_within_mrp check (mrp_minor is null or selling_minor <= mrp_minor),
+  -- amounts travel as JSON numbers to the adapters; beyond 2^53 - 1 they would silently round
+  constraint product_variants_amounts_safe check (selling_minor <= 9007199254740991
+    and coalesce(mrp_minor, 0) <= 9007199254740991 and coalesce(cost_minor, 0) <= 9007199254740991),
+  constraint product_variants_tiers_valid check (app.catalog_tiers_valid(wholesale_tiers)),
+  constraint product_variants_tiers_within_mrp check (app.catalog_tiers_within(wholesale_tiers, mrp_minor))
 );
 comment on table public.product_variants is 'Sellable units of a product: SKU, barcode, prices in minor units, wholesale tiers.';
 create unique index product_variants_organization_id_sku_idx on public.product_variants (organization_id, sku) where sku is not null and is_active;
@@ -133,7 +189,7 @@ select app.add_standard_triggers('public.product_variants');
 
 create table public.product_media (
   id uuid primary key default gen_random_uuid(),
-  product_id uuid not null references public.products (id) on delete cascade,
+  product_id uuid not null,
   organization_id uuid not null references public.organizations (id) on delete cascade,
   -- id in public.files; no foreign key so the waves stay independent
   file_id uuid not null,
@@ -146,6 +202,8 @@ create table public.product_media (
   created_by uuid,
   updated_by uuid,
   unique (product_id, file_id),
+  constraint product_media_product_same_org_fkey foreign key (organization_id, product_id)
+    references public.products (organization_id, id) on delete cascade,
   constraint product_media_primary_is_image check (not is_primary or kind = 'image')
 );
 create unique index product_media_one_primary_idx on public.product_media (product_id) where is_primary;
@@ -169,6 +227,7 @@ create table public.product_collections (
   created_by uuid,
   updated_by uuid,
   deleted_at timestamptz,
+  constraint product_collections_organization_id_id_key unique (organization_id, id),
   constraint product_collections_window_valid check (visible_from is null or visible_until is null or visible_until > visible_from)
 );
 comment on table public.product_collections is 'Curated, ordered product sets ("New arrivals") with an optional visibility window.';
@@ -178,15 +237,20 @@ create index product_collections_organization_id_sort_idx on public.product_coll
 select app.add_standard_triggers('public.product_collections');
 
 create table public.product_collection_items (
-  collection_id uuid not null references public.product_collections (id) on delete cascade,
-  product_id uuid not null references public.products (id) on delete cascade,
+  collection_id uuid not null,
+  product_id uuid not null,
   organization_id uuid not null references public.organizations (id) on delete cascade,
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   created_by uuid,
   updated_by uuid,
-  primary key (collection_id, product_id)
+  primary key (collection_id, product_id),
+  -- a collection only ever holds products of its own organization
+  constraint product_collection_items_collection_same_org_fkey foreign key (organization_id, collection_id)
+    references public.product_collections (organization_id, id) on delete cascade,
+  constraint product_collection_items_product_same_org_fkey foreign key (organization_id, product_id)
+    references public.products (organization_id, id) on delete cascade
 );
 create index product_collection_items_product_id_idx on public.product_collection_items (product_id);
 create index product_collection_items_organization_id_idx on public.product_collection_items (organization_id);
@@ -194,20 +258,75 @@ select app.add_standard_triggers('public.product_collection_items');
 
 -- -----------------------------------------------------------------------------
 -- Publish flags change only through catalog_set_published (permission product.publish) or the
--- save function's own unpublish-on-deactivate; direct updates by product.manage holders are refused.
+-- save function's own unpublish-on-deactivate; direct inserts or updates by product.manage holders
+-- that set them are refused (a direct insert would otherwise list a product without the publish
+-- permission, an image or the ProductPublished event).
 -- -----------------------------------------------------------------------------
 create or replace function app.catalog_protect_publish_columns() returns trigger
 language plpgsql as $$
 begin
-  if (new.is_published, new.is_featured, new.published_at) is distinct from (old.is_published, old.is_featured, old.published_at)
-     and coalesce(current_setting('app.catalog_publish', true), '') <> 'on'
-     and auth.uid() is not null then
+  if coalesce(current_setting('app.catalog_publish', true), '') = 'on' or auth.uid() is null then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    if new.is_published or new.is_featured or new.published_at is not null then
+      raise exception 'FORBIDDEN: publish flags change only through catalog_set_published';
+    end if;
+  elsif (new.is_published, new.is_featured, new.published_at) is distinct from (old.is_published, old.is_featured, old.published_at) then
     raise exception 'FORBIDDEN: publish flags change only through catalog_set_published';
   end if;
   return new;
 end $$;
-create trigger products_protect_publish_columns before update on public.products
+create trigger products_protect_publish_columns before insert or update on public.products
   for each row execute function app.catalog_protect_publish_columns();
+
+-- -----------------------------------------------------------------------------
+-- Category tree integrity. Every write to one organization's tree (insert, move, delete) takes the
+-- same transaction-scoped advisory lock, so a node created under a subtree that is being moved, or
+-- two crossing moves (A under B while B goes under A), serialise instead of leaving stale paths or a
+-- cycle. `path` and `depth` are derived from the live parent of the same organization; moving a node
+-- (parent/path/depth) is reserved to catalog_move_category, which re-paths the whole subtree.
+-- -----------------------------------------------------------------------------
+create or replace function app.catalog_lock_category_tree(p_org uuid) returns void
+language plpgsql as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('catalog.category_tree:' || p_org::text, 0));
+end $$;
+
+create or replace function app.catalog_guard_category_tree() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_parent public.product_categories%rowtype;
+begin
+  if tg_op = 'UPDATE' then
+    if (new.organization_id, new.parent_id, new.path, new.depth) is not distinct from (old.organization_id, old.parent_id, old.path, old.depth) then
+      return new;
+    end if;
+    if new.organization_id = old.organization_id and coalesce(current_setting('app.catalog_tree', true), '') = 'on' then
+      return new;
+    end if;
+    raise exception 'FORBIDDEN: categories move only through catalog_move_category';
+  end if;
+  perform app.catalog_lock_category_tree(new.organization_id);
+  if new.parent_id is null then
+    new.path := new.id::text;
+    new.depth := 1;
+  else
+    select * into v_parent from public.product_categories
+    where id = new.parent_id and organization_id = new.organization_id and deleted_at is null;
+    if v_parent.id is null then
+      raise exception 'CATALOG_CATEGORY_NOT_FOUND: parent category % not found', new.parent_id using errcode = '23503';
+    end if;
+    new.path := v_parent.path || '/' || new.id::text;
+    new.depth := v_parent.depth + 1;
+  end if;
+  if new.depth > 4 then
+    raise exception 'CATALOG_CATEGORY_TOO_DEEP: categories can be nested at most four levels deep' using errcode = '23514';
+  end if;
+  return new;
+end $$;
+create trigger product_categories_guard_tree before insert or update on public.product_categories
+  for each row execute function app.catalog_guard_category_tree();
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security: members read, product.manage writes. Public reads of published products are
@@ -259,14 +378,23 @@ create policy product_collection_items_write_managers on public.product_collecti
 -- -----------------------------------------------------------------------------
 -- Helpers (app schema, not exposed through PostgREST)
 -- -----------------------------------------------------------------------------
--- Permission gate shared by the write functions. A missing JWT is the service/worker context.
+-- True for anonymous callers: the anon JWT role, or the anon database role without any JWT (the
+-- `role` setting keeps the caller's role inside security definer functions).
+create or replace function app.catalog_is_anonymous() returns boolean
+language sql stable as $$
+  select auth.uid() is null
+    and (coalesce(auth.role(), '') = 'anon' or coalesce(current_setting('role', true), '') = 'anon')
+$$;
+
+-- Permission gate shared by the write functions. No JWT and no anon role is the service/worker
+-- context; anonymous callers are refused even if a stray grant lets them reach the function.
 create or replace function app.catalog_require(p_org uuid, p_permission text) returns void
 language plpgsql stable security definer set search_path = public as $$
 begin
+  if app.catalog_is_anonymous() then
+    raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
+  end if;
   if auth.uid() is null then
-    if coalesce(auth.role(), '') = 'anon' then
-      raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
-    end if;
     return;
   end if;
   if not (app.has_permission(p_org, p_permission) or app.is_platform_admin()) then
@@ -292,13 +420,14 @@ begin
   return v_candidate;
 end $$;
 
--- "Food > Snacks > Chips" for a category id, or null.
+-- "Food > Snacks > Chips" for a category id, or null. Only nodes of the leaf's own organization
+-- are named (paths are derived by the tree trigger; the filter keeps that true by construction).
 create or replace function app.catalog_category_name_path(p_category uuid) returns text
 language sql stable security definer set search_path = public as $$
   select string_agg(c.name, ' > ' order by n.ord)
   from public.product_categories leaf
   cross join lateral unnest(string_to_array(leaf.path, '/')) with ordinality as n(id, ord)
-  join public.product_categories c on c.id = n.id::uuid
+  join public.product_categories c on c.id = n.id::uuid and c.organization_id = leaf.organization_id
   where leaf.id = p_category
 $$;
 
@@ -307,15 +436,15 @@ create or replace function app.catalog_product_json(p_id uuid) returns jsonb
 language sql stable security definer set search_path = public as $$
   select to_jsonb(p) - 'search'
     || jsonb_build_object(
-      'product_variants', coalesce((select jsonb_agg(to_jsonb(v) order by v.created_at, v.id) from public.product_variants v where v.product_id = p.id), '[]'::jsonb),
-      'product_media', coalesce((select jsonb_agg(to_jsonb(m) order by m.sort_order, m.id) from public.product_media m where m.product_id = p.id), '[]'::jsonb))
+      'product_variants', coalesce((select jsonb_agg(to_jsonb(v) order by v.created_at, v.id) from public.product_variants v where v.product_id = p.id and v.organization_id = p.organization_id), '[]'::jsonb),
+      'product_media', coalesce((select jsonb_agg(to_jsonb(m) order by m.sort_order, m.id) from public.product_media m where m.product_id = p.id and m.organization_id = p.organization_id), '[]'::jsonb))
   from public.products p where p.id = p_id
 $$;
 
 create or replace function app.catalog_collection_json(p_id uuid) returns jsonb
 language sql stable security definer set search_path = public as $$
   select to_jsonb(c) || jsonb_build_object(
-    'product_collection_items', coalesce((select jsonb_agg(jsonb_build_object('product_id', i.product_id, 'sort_order', i.sort_order) order by i.sort_order) from public.product_collection_items i where i.collection_id = c.id), '[]'::jsonb))
+    'product_collection_items', coalesce((select jsonb_agg(jsonb_build_object('product_id', i.product_id, 'sort_order', i.sort_order) order by i.sort_order) from public.product_collection_items i where i.collection_id = c.id and i.organization_id = c.organization_id), '[]'::jsonb))
   from public.product_collections c where c.id = p_id
 $$;
 
@@ -329,7 +458,7 @@ language sql stable security definer set search_path = public as $$
     'currency', v.currency, 'sellingMinor', v.selling_minor, 'mrpMinor', v.mrp_minor, 'costMinor', v.cost_minor,
     'wholesaleTiers', v.wholesale_tiers, 'categoryId', p.category_id,
     'categoryPath', app.catalog_category_name_path(p.category_id))
-  from public.product_variants v join public.products p on p.id = v.product_id
+  from public.product_variants v join public.products p on p.id = v.product_id and p.organization_id = v.organization_id
   where v.id = p_variant
 $$;
 
@@ -342,8 +471,14 @@ language sql immutable as $$
     when p_sqlstate = '23505' and p_constraint like '%barcode%' then 'CATALOG_BARCODE_TAKEN'
     when p_sqlstate = '23505' and p_constraint like '%slug%' then 'CATALOG_SLUG_TAKEN'
     when p_sqlstate = '23505' then 'CONFLICT'
-    when p_sqlstate = '23514' and p_constraint like '%selling_within_mrp%' then 'CATALOG_SELLING_ABOVE_MRP'
+    when p_sqlstate = '23514' and p_constraint like '%within_mrp%' then 'CATALOG_SELLING_ABOVE_MRP'
+    when p_sqlstate = '23514' and (p_constraint like '%tiers%' or p_constraint like '%amounts_safe%') then 'CATALOG_INVALID_PRICING'
     when p_sqlstate = '23514' then 'VALIDATION_FAILED'
+    -- the composite same-organization foreign keys: a reference to another tenant's row is "not found"
+    when p_sqlstate = '23503' and (p_constraint like '%category_same_org%' or p_constraint like '%parent_same_org%') then 'CATALOG_CATEGORY_NOT_FOUND'
+    when p_sqlstate = '23503' and p_constraint like '%collection_same_org%' then 'CATALOG_COLLECTION_NOT_FOUND'
+    when p_sqlstate = '23503' and p_constraint like '%product_same_org%' then 'CATALOG_PRODUCT_NOT_FOUND'
+    when p_sqlstate = '23503' then 'VALIDATION_FAILED'
     else 'UNEXPECTED'
   end
 $$;
@@ -400,9 +535,15 @@ begin
   end loop;
 end $$;
 
-revoke all on function app.catalog_require(uuid, text), app.catalog_free_product_slug(uuid, text), app.catalog_category_name_path(uuid),
-  app.catalog_product_json(uuid), app.catalog_collection_json(uuid), app.catalog_snapshot_json(uuid),
-  app.catalog_write_variants(uuid, uuid, jsonb, uuid), app.catalog_write_media(uuid, uuid, jsonb, uuid) from public;
+-- Helpers that read across tenants by id run only inside the catalog functions. The JSON builders
+-- stay executable by `authenticated` because the security-invoker read functions call them on rows
+-- RLS already let through. The tier checks and the search vector keep the default PUBLIC execute:
+-- they are pure and evaluated in constraints and the generated column for every writer.
+revoke all on function app.catalog_require(uuid, text), app.catalog_is_anonymous(), app.catalog_free_product_slug(uuid, text),
+  app.catalog_category_name_path(uuid), app.catalog_product_json(uuid), app.catalog_collection_json(uuid), app.catalog_snapshot_json(uuid),
+  app.catalog_write_variants(uuid, uuid, jsonb, uuid), app.catalog_write_media(uuid, uuid, jsonb, uuid),
+  app.catalog_lock_category_tree(uuid), app.catalog_guard_category_tree(), app.catalog_protect_publish_columns()
+  from public, anon, authenticated;
 grant execute on function app.catalog_require(uuid, text), app.catalog_slugify(text), app.catalog_free_product_slug(uuid, text),
   app.catalog_category_name_path(uuid), app.catalog_product_json(uuid), app.catalog_collection_json(uuid), app.catalog_snapshot_json(uuid),
   app.catalog_error_code(text, text, text) to authenticated, service_role;
@@ -441,6 +582,8 @@ begin
 
   if p_expected_version is null then
     if p_idempotency_key is not null then
+      -- concurrent retries of one create serialise here, so the second sees the first's stored key
+      perform pg_advisory_xact_lock(hashtextextended('catalog.create_product:' || v_org::text || ':' || p_idempotency_key, 0));
       v_stored := app.idempotency_lookup(v_org::text, 'catalog.create_product', p_idempotency_key);
       if v_stored is not null then
         return app.catalog_product_json((v_stored ->> 'productId')::uuid);
@@ -462,7 +605,7 @@ begin
         case when v_status = 'archived' then now() else null end, v_actor, v_actor);
       perform app.catalog_write_variants(v_id, v_org, p_product -> 'variants', v_actor);
       perform app.catalog_write_media(v_id, v_org, p_product -> 'media', v_actor);
-    exception when unique_violation or check_violation then
+    exception when unique_violation or check_violation or foreign_key_violation then
       get stacked diagnostics v_constraint = constraint_name;
       raise exception '%: %', app.catalog_error_code(sqlstate, sqlerrm, v_constraint), sqlerrm;
     end;
@@ -509,7 +652,7 @@ begin
     where id = v_id;
     perform app.catalog_write_variants(v_id, v_org, p_product -> 'variants', v_actor);
     perform app.catalog_write_media(v_id, v_org, p_product -> 'media', v_actor);
-  exception when unique_violation or check_violation then
+  exception when unique_violation or check_violation or foreign_key_violation then
     get stacked diagnostics v_constraint = constraint_name;
     raise exception '%: %', app.catalog_error_code(sqlstate, sqlerrm, v_constraint), sqlerrm;
   end;
@@ -524,7 +667,7 @@ begin
   end if;
   return app.catalog_product_json(v_id);
 end $$;
-revoke all on function public.catalog_save_product(jsonb, integer, text[], text, text) from public;
+revoke all on function public.catalog_save_product(jsonb, integer, text[], text, text) from public, anon;
 grant execute on function public.catalog_save_product(jsonb, integer, text[], text, text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -541,14 +684,24 @@ create or replace function public.catalog_set_published(
 language plpgsql security definer set search_path = public as $$
 declare
   v_actor uuid := auth.uid();
+  v_org uuid;
   v_old public.products%rowtype;
   v_featured boolean := coalesce(p_featured, false);
 begin
-  select * into v_old from public.products where id = p_product_id for update;
+  -- resolve the tenant and check the caller before taking any row lock; another organization's
+  -- product is reported exactly like a missing one (no cross-tenant existence oracle)
+  if app.catalog_is_anonymous() then
+    raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
+  end if;
+  select organization_id into v_org from public.products where id = p_product_id;
+  if v_org is null or (auth.uid() is not null and not (app.is_member(v_org) or app.is_platform_admin())) then
+    raise exception 'CATALOG_PRODUCT_NOT_FOUND: product % not found', p_product_id;
+  end if;
+  perform app.catalog_require(v_org, 'product.publish');
+  select * into v_old from public.products where id = p_product_id and organization_id = v_org for update;
   if v_old.id is null then
     raise exception 'CATALOG_PRODUCT_NOT_FOUND: product % not found', p_product_id;
   end if;
-  perform app.catalog_require(v_old.organization_id, 'product.publish');
   if v_featured and not p_published then
     raise exception 'CATALOG_NOT_PUBLISHED: publish the product before featuring it';
   end if;
@@ -583,7 +736,7 @@ begin
   end if;
   return app.catalog_product_json(p_product_id);
 end $$;
-revoke all on function public.catalog_set_published(uuid, boolean, boolean, text) from public;
+revoke all on function public.catalog_set_published(uuid, boolean, boolean, text) from public, anon;
 grant execute on function public.catalog_set_published(uuid, boolean, boolean, text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -593,12 +746,15 @@ grant execute on function public.catalog_set_published(uuid, boolean, boolean, t
 create or replace function public.catalog_count_products(p_org uuid) returns integer
 language plpgsql stable security definer set search_path = public as $$
 begin
+  if app.catalog_is_anonymous() then
+    raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
+  end if;
   if auth.uid() is not null and not (app.is_member(p_org) or app.is_platform_admin()) then
     raise exception 'FORBIDDEN: not a member of organization %', p_org;
   end if;
   return (select count(*)::integer from public.products where organization_id = p_org and deleted_at is null);
 end $$;
-revoke all on function public.catalog_count_products(uuid) from public;
+revoke all on function public.catalog_count_products(uuid) from public, anon;
 grant execute on function public.catalog_count_products(uuid) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -616,6 +772,9 @@ declare
   v_constraint text;
 begin
   perform app.catalog_require(p_org, 'product.manage');
+  -- one tree writer per organization at a time: crossing moves cannot build a cycle and nodes
+  -- created under a moving subtree always see its final path
+  perform app.catalog_lock_category_tree(p_org);
   select * into v_cat from public.product_categories where id = p_id and organization_id = p_org and deleted_at is null for update;
   if v_cat.id is null then
     raise exception 'CATALOG_CATEGORY_NOT_FOUND: category % not found', p_id;
@@ -639,9 +798,11 @@ begin
   if v_deepest > 4 then
     raise exception 'CATALOG_CATEGORY_TOO_DEEP: categories can be nested at most four levels deep (would be %)', v_deepest;
   end if;
+  -- the tree trigger lets parent/path/depth change only while this flag is on
+  perform set_config('app.catalog_tree', 'on', true);
   begin
     update public.product_categories set parent_id = p_new_parent, path = v_new_path, depth = v_new_depth, updated_by = v_actor where id = v_cat.id;
-  exception when unique_violation then
+  exception when unique_violation or foreign_key_violation then
     get stacked diagnostics v_constraint = constraint_name;
     raise exception '%: %', app.catalog_error_code(sqlstate, sqlerrm, v_constraint), sqlerrm;
   end;
@@ -650,9 +811,10 @@ begin
       depth = array_length(string_to_array(v_new_path || substr(path, length(v_cat.path) + 1), '/'), 1),
       updated_by = v_actor
   where organization_id = p_org and deleted_at is null and path like v_cat.path || '/%';
+  perform set_config('app.catalog_tree', '', true);
   return (select to_jsonb(c) from public.product_categories c where c.id = v_cat.id);
 end $$;
-revoke all on function public.catalog_move_category(uuid, uuid, uuid) from public;
+revoke all on function public.catalog_move_category(uuid, uuid, uuid) from public, anon;
 grant execute on function public.catalog_move_category(uuid, uuid, uuid) to authenticated, service_role;
 
 create or replace function public.catalog_delete_category(p_org uuid, p_id uuid, p_reassign_to uuid default null) returns jsonb
@@ -666,6 +828,8 @@ declare
   v_reassigned integer;
 begin
   perform app.catalog_require(p_org, 'product.manage');
+  -- serialised with inserts and moves of the same tree, so no node lands under a deleted subtree
+  perform app.catalog_lock_category_tree(p_org);
   select * into v_cat from public.product_categories where id = p_id and organization_id = p_org and deleted_at is null for update;
   if v_cat.id is null then
     raise exception 'CATALOG_CATEGORY_NOT_FOUND: category % not found', p_id;
@@ -688,7 +852,7 @@ begin
   get diagnostics v_reassigned = row_count;
   return jsonb_build_object('deletedCategories', v_deleted, 'reassignedProducts', v_reassigned);
 end $$;
-revoke all on function public.catalog_delete_category(uuid, uuid, uuid) from public;
+revoke all on function public.catalog_delete_category(uuid, uuid, uuid) from public, anon;
 grant execute on function public.catalog_delete_category(uuid, uuid, uuid) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -746,13 +910,13 @@ begin
     insert into public.product_collection_items (collection_id, product_id, organization_id, sort_order, created_by, updated_by)
     select v_id, x.id, v_org, x.ord - 1, v_actor, v_actor from unnest(v_product_ids) with ordinality as x(id, ord)
     on conflict (collection_id, product_id) do nothing;
-  exception when unique_violation or check_violation then
+  exception when unique_violation or check_violation or foreign_key_violation then
     get stacked diagnostics v_constraint = constraint_name;
     raise exception '%: %', app.catalog_error_code(sqlstate, sqlerrm, v_constraint), sqlerrm;
   end;
   return app.catalog_collection_json(v_id);
 end $$;
-revoke all on function public.catalog_save_collection(jsonb, integer) from public;
+revoke all on function public.catalog_save_collection(jsonb, integer) from public, anon;
 grant execute on function public.catalog_save_collection(jsonb, integer) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -781,6 +945,10 @@ declare
   v_limit integer := least(greatest(coalesce(p_limit, 26), 1), 101);
   v_result jsonb;
 begin
+  -- an unknown sort would order by id alone while the cursor compares timestamps: refuse it
+  if p_sort is null or p_sort not in ('newest', 'updated', 'name') then
+    raise exception 'VALIDATION_FAILED: sort must be newest, updated or name';
+  end if;
   if v_category is not null then
     select path into v_category_path from public.product_categories where id = v_category and organization_id = p_org and deleted_at is null;
     if v_category_path is null then
@@ -811,7 +979,8 @@ begin
         select 1 from public.product_variants v where v.product_id = p.id and v.is_active
           and (position(v_text in lower(coalesce(v.sku, ''))) > 0 or position(v_text in lower(coalesce(v.barcode, ''))) > 0)))
       and (p_cursor is null or case p_sort
-        when 'name' then (lower(p.name) collate "C", p.id) > (v_cursor_key collate "C", v_cursor_id)
+        -- the cursor carries the raw name; lowering it here keeps one definition of the sort key
+        when 'name' then (lower(p.name) collate "C", p.id) > (lower(v_cursor_key) collate "C", v_cursor_id)
         when 'updated' then (date_trunc('milliseconds', p.updated_at), p.id) < (v_cursor_key::timestamptz, v_cursor_id)
         else (date_trunc('milliseconds', p.created_at), p.id) < (v_cursor_key::timestamptz, v_cursor_id) end)
     order by rn
@@ -819,7 +988,7 @@ begin
   ) s;
   return v_result;
 end $$;
-revoke all on function public.catalog_list_products(uuid, jsonb, text, integer, jsonb) from public;
+revoke all on function public.catalog_list_products(uuid, jsonb, text, integer, jsonb) from public, anon;
 grant execute on function public.catalog_list_products(uuid, jsonb, text, integer, jsonb) to authenticated, service_role;
 
 -- Trigram search on name, variant name, SKU and barcode; exact 1, prefix 0.9, substring 0.5,
@@ -862,7 +1031,7 @@ begin
     ) h
   ), '[]'::jsonb);
 end $$;
-revoke all on function public.catalog_search(uuid, text, integer, boolean) from public;
+revoke all on function public.catalog_search(uuid, text, integer, boolean) from public, anon;
 grant execute on function public.catalog_search(uuid, text, integer, boolean) to authenticated, service_role;
 
 create or replace function public.catalog_lookup_barcode(p_org uuid, p_code text) returns jsonb
@@ -875,7 +1044,7 @@ language sql stable security invoker set search_path = public as $$
   order by v.created_at, v.id
   limit 1
 $$;
-revoke all on function public.catalog_lookup_barcode(uuid, text) from public;
+revoke all on function public.catalog_lookup_barcode(uuid, text) from public, anon;
 grant execute on function public.catalog_lookup_barcode(uuid, text) to authenticated, service_role;
 
 create or replace function public.catalog_snapshots(p_org uuid, p_variant_ids uuid[]) returns jsonb
@@ -885,7 +1054,7 @@ language sql stable security invoker set search_path = public as $$
   join public.products p on p.id = v.product_id
   where v.organization_id = p_org and v.is_active and p.deleted_at is null and v.id = any (p_variant_ids)
 $$;
-revoke all on function public.catalog_snapshots(uuid, uuid[]) from public;
+revoke all on function public.catalog_snapshots(uuid, uuid[]) from public, anon;
 grant execute on function public.catalog_snapshots(uuid, uuid[]) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -1023,11 +1192,12 @@ begin
       for v_row in select * from jsonb_array_elements(v_variants) loop
         v_hit := v_hits -> (v_row ->> 'sku');
         if v_hit is not null then
+          -- the CSV contract has no wholesale tier column: an updated variant keeps its tiers (the
+          -- tier checks refuse a new MRP below one of them)
           update public.product_variants set
             name = v_row ->> 'name', options = coalesce(v_row -> 'options', '{}'::jsonb), barcode = v_row ->> 'barcode',
             currency = coalesce(v_row ->> 'currency', 'INR'), mrp_minor = (v_row ->> 'mrpMinor')::bigint,
             selling_minor = (v_row ->> 'sellingMinor')::bigint, cost_minor = (v_row ->> 'costMinor')::bigint,
-            wholesale_tiers = coalesce(v_row -> 'wholesaleTiers', '[]'::jsonb),
             track_inventory = coalesce((v_row ->> 'trackInventory')::boolean, true),
             reorder_level_scaled = (v_row ->> 'reorderLevelScaled')::bigint, updated_by = p_actor
           where id = (v_hit ->> 'variantId')::uuid;
@@ -1058,7 +1228,7 @@ begin
     return app.catalog_import_errors(v_variants, app.catalog_error_code(sqlstate, sqlerrm, v_constraint), sqlerrm);
   end;
 end $$;
-revoke all on function app.catalog_import_group(uuid, jsonb, text, uuid, text) from public;
+revoke all on function app.catalog_import_group(uuid, jsonb, text, uuid, text) from public, anon, authenticated;
 
 create or replace function public.catalog_import(p_org uuid, p_rows jsonb, p_mode text default 'preview', p_correlation_id text default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -1079,7 +1249,7 @@ begin
   end loop;
   return v_results;
 end $$;
-revoke all on function public.catalog_import(uuid, jsonb, text, text) from public;
+revoke all on function public.catalog_import(uuid, jsonb, text, text) from public, anon;
 grant execute on function public.catalog_import(uuid, jsonb, text, text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
@@ -1116,6 +1286,7 @@ declare
   v_next_status text;
   v_rate integer;
   v_cess integer;
+  v_hsn text;
   v_constraint text;
   v_seen uuid[] := '{}'::uuid[];
 begin
@@ -1161,11 +1332,20 @@ begin
       end if;
       v_rate := v_p.tax_rate_bp;
       v_cess := v_p.cess_bp;
+      v_hsn := v_p.hsn_sac;
       if v_tax is not null then
         v_rate := case when v_tax ? 'taxRateBasisPoints' then (v_tax ->> 'taxRateBasisPoints')::integer else v_rate end;
         v_cess := case when v_tax ? 'cessBasisPoints' then (v_tax ->> 'cessBasisPoints')::integer else v_cess end;
+        if v_tax ? 'hsnSac' then
+          v_hsn := nullif(trim(v_tax ->> 'hsnSac'), '');
+        end if;
         if v_rate not between 0 and 10000 or v_cess not between 0 and 10000 then
           raise exception 'CATALOG_INVALID_TAX: rates are basis points between 0 and 10000';
+        end if;
+        -- same rule as validateTax: goods carry HSN (4/6/8 digits, not chapter 99), services SAC 99xxxx
+        if v_hsn is not null and not (case when v_p.type = 'service' then v_hsn ~ '^99[0-9]{4}$'
+                                            else v_hsn ~ '^[0-9]{4}([0-9]{2}){0,2}$' and v_hsn !~ '^99' end) then
+          raise exception 'CATALOG_INVALID_TAX: % is not a valid code for a %', v_hsn, v_p.type;
         end if;
         v_changed := array_append(v_changed, 'tax');
       end if;
@@ -1204,7 +1384,7 @@ begin
       update public.products set
         tax_rate_bp = v_rate,
         cess_bp = v_cess,
-        hsn_sac = case when v_tax is not null and v_tax ? 'hsnSac' then v_tax ->> 'hsnSac' else hsn_sac end,
+        hsn_sac = v_hsn,
         is_tax_inclusive = case when v_tax is not null and v_tax ? 'isTaxInclusive' then (v_tax ->> 'isTaxInclusive')::boolean else is_tax_inclusive end,
         category_id = case when v_set_category then v_category else category_id end,
         tags = v_tags,
@@ -1228,5 +1408,5 @@ begin
   end loop;
   return v_outcomes;
 end $$;
-revoke all on function public.catalog_bulk_edit(uuid, uuid[], jsonb, text) from public;
+revoke all on function public.catalog_bulk_edit(uuid, uuid[], jsonb, text) from public, anon;
 grant execute on function public.catalog_bulk_edit(uuid, uuid[], jsonb, text) to authenticated, service_role;

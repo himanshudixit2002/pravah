@@ -2,6 +2,7 @@ import { SeededRandomnessSource, asId } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import {
+  capVerification,
   checkOtp,
   createLinkVerification,
   generateOtp,
@@ -65,6 +66,32 @@ describe('link verification', () => {
     expect(!again.ok && again.error.code).toBe('LINK_ALREADY_VERIFIED');
     const expired = checkOtp(v, 'right', new Date('2026-04-01T09:10:00.000Z'));
     expect(!expired.ok && expired.error.code).toBe('LINK_OTP_EXPIRED');
+  });
+
+  it('caps expiry and attempts at the platform maximums whatever the caller asked', () => {
+    const generous = createLinkVerification({
+      id: ID,
+      userId: WELL_KNOWN.ownerA,
+      contact: { type: 'phone', value: '+919876543210' },
+      otpHash: 'h',
+      now: NOW,
+      ttlSeconds: 24 * 60 * 60,
+      maxAttempts: 1_000,
+    });
+    const capped = capVerification(generous, NOW);
+    expect(capped.expiresAt).toEqual(new Date('2026-04-01T09:10:00.000Z'));
+    expect(capped.maxAttempts).toBe(5);
+    expect(capVerification({ ...generous, maxAttempts: 0 }, NOW).maxAttempts).toBe(1);
+    const modest = createLinkVerification({
+      id: ID,
+      userId: WELL_KNOWN.ownerA,
+      contact: { type: 'phone', value: '+919876543210' },
+      otpHash: 'h',
+      now: NOW,
+      ttlSeconds: 60,
+      maxAttempts: 2,
+    });
+    expect(capVerification(modest, NOW)).toEqual(modest);
   });
 
   it('rate limits three starts per rolling hour', () => {

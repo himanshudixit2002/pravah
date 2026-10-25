@@ -1,11 +1,14 @@
 import { ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
+import { z } from 'zod';
 import { type DocumentRef, type GstLedgerEntry } from '../../domain/gst-ledger';
+import { compareLedgerEntries } from '../../domain/ledger-order';
+import { type LedgerReversal } from '../../domain/ledger-reversal';
 import { type GstLedgerRepository } from '../../domain/ports';
 import { type TaxPeriod } from '../../domain/tax-period';
 import { FUNCTIONS, TABLES, type SupabaseLike } from './client';
 import { failed } from './errors';
+import { readAllPages } from './paging';
 import { LedgerRowSchema, parseRow, parseRows, toLedgerEntry, toLedgerJson } from './rows';
-import { z } from 'zod';
 
 const COLUMNS =
   'id, organization_id, period, document_type, document_id, document_number, counterparty_id, counterparty_gstin, ' +
@@ -28,13 +31,16 @@ export class SupabaseGstLedgerRepository implements GstLedgerRepository {
   async reverse(
     organizationId: OrganizationId,
     ref: DocumentRef,
-    reversedBy: string,
+    reversal: LedgerReversal,
   ): AsyncResult<boolean> {
     const { data, error } = await this.db.rpc(FUNCTIONS.ledgerReverse, {
       p_organization_id: organizationId,
       p_document_type: ref.documentType,
       p_document_id: ref.documentId,
-      p_reversed_by: reversedBy,
+      p_reversed_by: reversal.reversedBy,
+      p_period: reversal.period.toString(),
+      p_occurred_at: reversal.occurredAt.toISOString(),
+      p_currency: reversal.currency,
     });
     if (error) return failed(error);
     const flag = parseRow(z.boolean(), data);
@@ -58,19 +64,21 @@ export class SupabaseGstLedgerRepository implements GstLedgerRepository {
     return row.ok ? ok(toLedgerEntry(row.value)) : row;
   }
 
+  /** Every row of the period, however many: a return built from a truncated read under-reports tax. */
   async listByPeriod(
     organizationId: OrganizationId,
     period: TaxPeriod,
   ): AsyncResult<readonly GstLedgerEntry[]> {
-    const { data, error } = await this.db
-      .from(TABLES.ledger)
-      .select(COLUMNS)
-      .eq('organization_id', organizationId)
-      .eq('period', period.toString())
-      .order('occurred_at')
-      .order('document_number');
-    if (error) return failed(error);
-    const rows = parseRows(LedgerRowSchema, data);
-    return rows.ok ? ok(rows.value.map(toLedgerEntry)) : rows;
+    const rows = await readAllPages(
+      () =>
+        this.db
+          .from(TABLES.ledger)
+          .select(COLUMNS)
+          .eq('organization_id', organizationId)
+          .eq('period', period.toString()),
+      (data) => parseRows(LedgerRowSchema, data),
+    );
+    if (!rows.ok) return rows;
+    return ok(rows.value.map(toLedgerEntry).sort(compareLedgerEntries));
   }
 }

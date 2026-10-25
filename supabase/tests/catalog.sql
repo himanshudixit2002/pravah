@@ -4,7 +4,7 @@
 -- delete reassigns products), collections, import (preview vs commit, dedupe by SKU, foreign SKUs),
 -- bulk edit (price %, skips with reasons) and the read functions (list, search, barcode, snapshots).
 begin;
-select plan(207);
+select plan(250);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -45,7 +45,8 @@ select gen_random_uuid() as cat_food, gen_random_uuid() as cat_snacks, gen_rando
        gen_random_uuid() as cat_drinks, gen_random_uuid() as cat_b,
        gen_random_uuid() as pa1, gen_random_uuid() as pa2, gen_random_uuid() as pa4, gen_random_uuid() as pb1,
        gen_random_uuid() as va1, gen_random_uuid() as va2, gen_random_uuid() as va4, gen_random_uuid() as vb1,
-       gen_random_uuid() as ma1, gen_random_uuid() as file_a1, gen_random_uuid() as col_b, gen_random_uuid() as p3, gen_random_uuid() as col_a \gset
+       gen_random_uuid() as ma1, gen_random_uuid() as file_a1, gen_random_uuid() as col_b, gen_random_uuid() as p3, gen_random_uuid() as col_a,
+       gen_random_uuid() as mb1, gen_random_uuid() as file_b1 \gset
 
 insert into public.product_categories (id, organization_id, parent_id, name, slug, path, depth) values
   (:'cat_food'::uuid, :'org_a'::uuid, null, 'Food', 'food', :'cat_food', 1),
@@ -66,7 +67,8 @@ insert into public.product_variants (id, product_id, organization_id, sku, barco
   (:'va4'::uuid, :'pa4'::uuid, :'org_a'::uuid, 'SVC-1', null, null, 50000, null, true),
   (:'vb1'::uuid, :'pb1'::uuid, :'org_b'::uuid, 'CHAI-250', '890', 12000, 10000, null, true);
 insert into public.product_media (id, product_id, organization_id, file_id, kind, sort_order, is_primary) values
-  (:'ma1'::uuid, :'pa1'::uuid, :'org_a'::uuid, :'file_a1'::uuid, 'image', 0, true);
+  (:'ma1'::uuid, :'pa1'::uuid, :'org_a'::uuid, :'file_a1'::uuid, 'image', 0, true),
+  (:'mb1'::uuid, :'pb1'::uuid, :'org_b'::uuid, :'file_b1'::uuid, 'image', 0, true);
 update public.products set primary_image_file_id = :'file_a1'::uuid where id = :'pa1'::uuid;
 insert into public.product_collections (id, organization_id, name, slug) values (:'col_b'::uuid, :'org_b'::uuid, 'B picks', 'b-picks');
 insert into public.product_collection_items (collection_id, product_id, organization_id, sort_order) values (:'col_b'::uuid, :'pb1'::uuid, :'org_b'::uuid, 0);
@@ -101,6 +103,7 @@ select throws_ok(format($i$ insert into public.product_collection_items (collect
 update public.product_categories set name = 'hacked' where organization_id = :'org_b'::uuid;
 update public.products set name = 'hacked' where organization_id = :'org_b'::uuid;
 update public.product_variants set sku = 'HACKED' where organization_id = :'org_b'::uuid;
+update public.product_media set alt_text = 'hacked' where organization_id = :'org_b'::uuid;
 update public.product_collections set name = 'hacked' where organization_id = :'org_b'::uuid;
 update public.product_collection_items set sort_order = 99 where organization_id = :'org_b'::uuid;
 delete from public.product_collection_items where organization_id = :'org_b'::uuid;
@@ -108,8 +111,33 @@ select tests.clear_auth();
 select is((select name from public.product_categories where id = :'cat_b'::uuid), 'Food', 'cross-tenant category update is a no-op');
 select is((select name from public.products where id = :'pb1'::uuid), 'Other Chai', 'cross-tenant product update is a no-op');
 select is((select sku from public.product_variants where id = :'vb1'::uuid), 'CHAI-250', 'cross-tenant variant update is a no-op');
+select is((select alt_text from public.product_media where id = :'mb1'::uuid), null, 'cross-tenant media update is a no-op');
 select is((select name from public.product_collections where id = :'col_b'::uuid), 'B picks', 'cross-tenant collection update is a no-op');
 select is((select count(*) from public.product_collection_items where collection_id = :'col_b'::uuid), 1::bigint, 'cross-tenant item delete is a no-op');
+
+-- Cross-tenant references: a member who may write in A cannot attach rows to B's products,
+-- collections or categories (composite same-organization foreign keys and the tree trigger)
+select tests.authenticate_as(:'manager_a'::uuid);
+select throws_ok(format($i$ insert into public.product_variants (product_id, organization_id, sku, selling_minor) values (%L, %L, 'INJECT', 1) $i$, :'pb1', :'org_a'),
+  '23503', null, 'a variant of A cannot be attached to a product of B');
+select throws_ok(format($i$ insert into public.product_media (product_id, organization_id, file_id) values (%L, %L, gen_random_uuid()) $i$, :'pb1', :'org_a'),
+  '23503', null, 'media of A cannot be attached to a product of B (it would satisfy B''s publish check)');
+select throws_ok(format($i$ insert into public.product_collection_items (collection_id, product_id, organization_id) values (%L, %L, %L) $i$, :'col_b', :'pa1', :'org_a'),
+  '23503', null, 'A cannot put its products into a collection of B');
+select throws_ok(format($i$ insert into public.products (organization_id, name, slug, category_id) values (%L, 'Foreign cat', 'foreign-cat', %L) $i$, :'org_a', :'cat_b'),
+  '23503', null, 'a product of A cannot use a category of B');
+select throws_ok(format($i$ update public.products set category_id = %L where id = %L $i$, :'cat_b', :'pa1'),
+  '23503', null, 'a product of A cannot be moved into a category of B');
+select throws_like(format($i$ insert into public.product_categories (organization_id, parent_id, name, slug, path, depth) values (%L, %L, 'Under B', 'under-b', 'x', 1) $i$, :'org_a', :'cat_b'),
+  'CATALOG_CATEGORY_NOT_FOUND:%', 'a category of A cannot hang under a category of B');
+select throws_ok(format($i$ insert into public.products (organization_id, name, slug, is_published, published_at) values (%L, 'Sneaky', 'sneaky', true, now()) $i$, :'org_a'),
+  'P0001', 'FORBIDDEN: publish flags change only through catalog_set_published', 'a direct insert cannot list a product without product.publish');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_build_object('id', gen_random_uuid(), 'organizationId', :'org_a', 'name', 'Probe', 'slug', 'probe',
+  'status', 'active', 'categoryId', :'cat_b', 'variants', jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'sku', 'PROBE', 'sellingMinor', 1, 'isDefault', true)))::text),
+  'CATALOG_CATEGORY_NOT_FOUND:%', 'catalog_save_product refuses a category of another organization with its code');
+select tests.clear_auth();
+select is((select count(*) from public.product_variants where product_id = :'pb1'::uuid), 1::bigint, 'B''s product still has only its own variant');
+select is((select count(*) from public.products where slug = 'probe'), 0::bigint, 'nothing was saved with a foreign category');
 
 -- Viewer: reads but never writes
 select tests.authenticate_as(:'viewer_a'::uuid);
@@ -149,6 +177,19 @@ select lives_ok(format($i$ insert into public.product_categories (organization_i
   'the same slug is allowed under another parent');
 select throws_ok(format($i$ insert into public.product_categories (organization_id, parent_id, name, slug, path, depth) values (%L, %L, 'Deep', 'deep', 'x/y/z/w/v', 5) $i$, :'org_a', :'cat_l4'),
   '23514', null, 'categories are at most four levels deep');
+select throws_like(format($i$ insert into public.product_categories (organization_id, parent_id, name, slug, path, depth) values (%L, %L, 'Deep', 'deep', 'x', 1) $i$, :'org_a', :'cat_l4'),
+  'CATALOG_CATEGORY_TOO_DEEP:%', 'a forged depth cannot slip a fifth level in: depth comes from the parent');
+select is((select path || '|' || depth from public.product_categories where slug = 'food' and parent_id = :'cat_drinks'::uuid),
+  :'cat_drinks' || '/' || (select id from public.product_categories where slug = 'food' and parent_id = :'cat_drinks'::uuid) || '|2',
+  'path and depth are derived from the parent, whatever the writer sent');
+select tests.authenticate_as(:'manager_a'::uuid);
+select throws_ok(format('update public.product_categories set parent_id = %L where id = %L', :'cat_drinks', :'cat_food'),
+  'P0001', 'FORBIDDEN: categories move only through catalog_move_category', 'a direct re-parent is refused (it would skip re-pathing the subtree)');
+select throws_ok(format('update public.product_categories set path = %L where id = %L', :'cat_b', :'cat_food'),
+  'P0001', 'FORBIDDEN: categories move only through catalog_move_category', 'a forged path is refused');
+select lives_ok(format('update public.product_categories set name = %L where id = %L', 'Food & more', :'cat_food'), 'renaming still works directly');
+select tests.clear_auth();
+update public.product_categories set name = 'Food' where id = :'cat_food'::uuid;
 select throws_ok(format($i$ insert into public.product_collections (organization_id, name, slug, visible_from, visible_until) values (%L, 'W', 'w', now(), now() - interval '1 day') $i$, :'org_a'),
   '23514', null, 'a visibility window must end after it starts');
 select throws_ok(format($i$ insert into public.product_media (product_id, organization_id, file_id, kind, is_primary) values (%L, %L, gen_random_uuid(), 'video', true) $i$, :'pa1', :'org_a'),
@@ -222,7 +263,7 @@ select tests.authenticate_as(:'publisher_a'::uuid);
 select throws_like(format('select public.catalog_set_published(%L, true)', :'pa2'), 'CATALOG_NOT_PUBLISHABLE:%', 'draft products cannot be published');
 select throws_like(format('select public.catalog_set_published(%L, true)', :'pa4'), 'CATALOG_MEDIA_REQUIRED:%', 'publishing needs at least one image');
 select throws_like(format('select public.catalog_set_published(%L, false, true)', :'pa1'), 'CATALOG_NOT_PUBLISHED:%', 'featuring needs publishing');
-select throws_like(format('select public.catalog_set_published(%L, true)', :'pb1'), 'FORBIDDEN:%', 'publisher of A cannot publish a product of B');
+select throws_like(format('select public.catalog_set_published(%L, true)', :'pb1'), 'CATALOG_PRODUCT_NOT_FOUND:%', 'a product of B is invisible to the publisher of A (no lock, no existence oracle)');
 select public.catalog_set_published(:'pa1'::uuid, true, false, 'corr-pub') as pub \gset
 select is((:'pub'::jsonb ->> 'is_published')::boolean, true, 'product published');
 select ok((:'pub'::jsonb ->> 'published_at') is not null, 'published_at set');
@@ -310,6 +351,8 @@ select is((:'col'::jsonb ->> 'slug'), 'new-arrivals', 'collection saved');
 select is(:'col'::jsonb -> 'product_collection_items', jsonb_build_array(jsonb_build_object('product_id', :'p3', 'sort_order', 0), jsonb_build_object('product_id', :'pa1', 'sort_order', 1)), 'items keep the given order');
 select public.catalog_save_collection(jsonb_build_object('id', :'col_a', 'organizationId', :'org_a', 'name', 'Festive', 'slug', 'new-arrivals', 'description', 'x', 'visibleFrom', null, 'visibleUntil', null, 'sortOrder', 1, 'isFeatured', true, 'coverFileId', null, 'deletedAt', null, 'productIds', jsonb_build_array(:'pa1')), 1) as col2 \gset
 select is((:'col2'::jsonb ->> 'version')::integer, 2, 'collection update bumps the version');
+select throws_ok(format($i$ insert into public.product_collection_items (collection_id, product_id, organization_id) values (%L, %L, %L) $i$, :'col_a', :'pb1', :'org_a'),
+  '23503', null, 'a collection of A cannot hold a product of B, even inserted directly');
 select is(jsonb_array_length(:'col2'::jsonb -> 'product_collection_items'), 1, 'items replaced');
 select throws_like(format('select public.catalog_save_collection(%L::jsonb, 1)', (:'col2'::jsonb - 'product_collection_items' || jsonb_build_object('organizationId', :'org_a', 'productIds', '[]'::jsonb))::text), 'CONFLICT:%', 'stale collection version refused');
 select throws_like(format('select public.catalog_save_collection(%L::jsonb)', jsonb_build_object('id', gen_random_uuid(), 'organizationId', :'org_a', 'name', 'X', 'slug', 'with-foreign', 'productIds', jsonb_build_array(:'pb1'))::text), 'CATALOG_PRODUCT_NOT_FOUND:%', 'products of another organization cannot be collected');
@@ -442,6 +485,100 @@ select tests.clear_auth();
 -- Service context (no JWT): functions run without an actor
 select is((public.catalog_set_published(:'p3'::uuid, true) ->> 'is_published')::boolean, true, 'service context publishes without an actor');
 select is((select actor_id from public.outbox_events where name = 'ProductPublished' and payload ->> 'productId' = :'p3'), null::uuid, 'service-side event carries no actor');
+
+-- -----------------------------------------------------------------------------
+-- Anonymous callers: no table reads, no function calls (Supabase's default EXECUTE grant to anon is
+-- revoked by name), and the functions refuse anon even if a grant slips back in
+-- -----------------------------------------------------------------------------
+select ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname like 'catalog\_%' and has_function_privilege('anon', p.oid, 'execute')),
+  'anon cannot execute any catalog function');
+select is((select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname like 'catalog\_%' and has_function_privilege('authenticated', p.oid, 'execute')),
+  12::bigint, 'members can execute the twelve catalog functions (each checks permissions inside)');
+select ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'app' and p.proname in ('catalog_write_variants', 'catalog_write_media', 'catalog_import_group', 'catalog_lock_category_tree')
+    and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))),
+  'internal write helpers are not executable by API roles');
+select tests.authenticate_as_anon();
+select throws_ok('select count(*) from public.products', '42501', null, 'anon cannot read products');
+select throws_ok(format('select public.catalog_count_products(%L)', :'org_a'), '42501', null, 'anon cannot count products of an organization');
+select tests.clear_auth();
+grant execute on function public.catalog_count_products(uuid), public.catalog_bulk_edit(uuid, uuid[], jsonb, text) to anon;
+select tests.authenticate_as_anon();
+select throws_like(format('select public.catalog_count_products(%L)', :'org_a'), 'UNAUTHENTICATED:%', 'a stray grant still does not let anon count products');
+select tests.clear_auth();
+set local role anon;
+select throws_like(format('select public.catalog_count_products(%L)', :'org_a'), 'UNAUTHENTICATED:%', 'the anon role without any JWT is refused too');
+select throws_like(format('select public.catalog_bulk_edit(%L, array[%L]::uuid[], %L::jsonb)', :'org_a', :'pa1', '{"status":"draft"}'), 'UNAUTHENTICATED:%', 'write functions refuse the anon role without a JWT');
+reset role;
+revoke execute on function public.catalog_count_products(uuid), public.catalog_bulk_edit(uuid, uuid[], jsonb, text) from anon;
+
+-- -----------------------------------------------------------------------------
+-- Third tenant: wholesale tier invariants, import keeps tiers, tax codes by type, list guards and
+-- the category tree lock (fresh organization, so the counts above stay untouched)
+-- -----------------------------------------------------------------------------
+select tests.create_user('cat-owner-c@example.com') as owner_c \gset
+select tests.create_org(:'owner_c'::uuid, 'cat-c') as org_c \gset
+select gen_random_uuid() as pt1, gen_random_uuid() as vt1, gen_random_uuid() as ps1, gen_random_uuid() as vs1,
+       gen_random_uuid() as cc1, gen_random_uuid() as cc2 \gset
+insert into public.products (id, organization_id, type, name, slug, status, hsn_sac, tax_rate_bp) values
+  (:'pt1'::uuid, :'org_c'::uuid, 'product', 'Tiered Tea', 'tiered-tea', 'active', '0902', 500),
+  (:'ps1'::uuid, :'org_c'::uuid, 'service', 'Repair', 'repair', 'active', '998714', 1800);
+insert into public.product_variants (id, product_id, organization_id, sku, mrp_minor, selling_minor, wholesale_tiers, is_default) values
+  (:'vt1'::uuid, :'pt1'::uuid, :'org_c'::uuid, 'TIER-1', 50000, 30000, '[{"minQty": 10, "priceMinor": 45000}]', true),
+  (:'vs1'::uuid, :'ps1'::uuid, :'org_c'::uuid, 'SVC-2', null, 20000, '[]', true);
+
+select throws_ok(format($i$ insert into public.product_variants (product_id, organization_id, sku, mrp_minor, selling_minor, wholesale_tiers) values (%L, %L, 'TIER-X', 100, 50, '[{"minQty": 5, "priceMinor": 150}]') $i$, :'pt1', :'org_c'),
+  '23514', null, 'a wholesale price above the MRP is refused by the table');
+select throws_ok(format($i$ insert into public.product_variants (product_id, organization_id, sku, selling_minor, wholesale_tiers) values (%L, %L, 'TIER-Y', 50, '[{"minQty": 5, "priceMinor": 40}, {"minQty": 5, "priceMinor": 30}]') $i$, :'pt1', :'org_c'),
+  '23514', null, 'tier quantities must strictly increase');
+select throws_ok(format($i$ insert into public.product_variants (product_id, organization_id, sku, selling_minor, wholesale_tiers) values (%L, %L, 'TIER-Z', 50, '[{"minQty": 2.5, "priceMinor": 40}]') $i$, :'pt1', :'org_c'),
+  '23514', null, 'tier quantities are whole numbers');
+
+select tests.authenticate_as(:'owner_c'::uuid);
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'pt1'::uuid], '{"price":{"field":"mrp","percent":"-20"}}'::jsonb) -> 0 ->> 'reason'),
+  'CATALOG_SELLING_ABOVE_MRP', 'an MRP cut below a wholesale tier is skipped like the in-memory adapter does');
+select is((select mrp_minor from public.product_variants where id = :'vt1'::uuid), 50000::bigint, 'the skipped product kept its MRP');
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'ps1'::uuid], '{"tax":{"hsnSac":"0902"}}'::jsonb) -> 0 ->> 'reason'),
+  'CATALOG_INVALID_TAX', 'a goods HSN code is refused for a service');
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'pt1'::uuid], '{"tax":{"hsnSac":"998714"}}'::jsonb) -> 0 ->> 'reason'),
+  'CATALOG_INVALID_TAX', 'a SAC code is refused for goods');
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'ps1'::uuid], '{"tax":{"hsnSac":"998713"}}'::jsonb) -> 0 ->> 'status'),
+  'updated', 'a SAC code is accepted for a service');
+
+select jsonb_build_array(jsonb_build_object('ref', 'TIER', 'name', 'Tiered Tea', 'type', 'product', 'unit', 'pcs', 'tags', '[]'::jsonb, 'hsnSac', '0902', 'taxRateBp', 500, 'cessBp', 0,
+  'isTaxInclusive', false, 'status', 'active', 'hasVariants', false, 'optionAxes', '[]'::jsonb,
+  'variants', jsonb_build_array(jsonb_build_object('rowNumber', 2, 'sku', 'TIER-1', 'options', '{}'::jsonb, 'currency', 'INR', 'mrpMinor', 60000, 'sellingMinor', 32000, 'wholesaleTiers', '[]'::jsonb)))) as tier_rows \gset
+select is((public.catalog_import(:'org_c'::uuid, :'tier_rows'::jsonb, 'commit') -> 0 ->> 'action'), 'update', 'an import updates the tiered variant by SKU');
+select is((select selling_minor || '/' || mrp_minor || '/' || wholesale_tiers::text from public.product_variants where id = :'vt1'::uuid),
+  '32000/60000/[{"minQty": 10, "priceMinor": 45000}]', 'the import repriced the variant and kept its wholesale tiers (the CSV has no tier column)');
+select is((public.catalog_import(:'org_c'::uuid, jsonb_set(:'tier_rows'::jsonb, '{0,variants,0,mrpMinor}', '40000'), 'commit') -> 0 -> 'issues' -> 0 ->> 'code'),
+  'CATALOG_SELLING_ABOVE_MRP', 'an imported MRP below a kept tier is an error row');
+
+select throws_like(format('select public.catalog_list_products(%L, %L::jsonb, %L, 10, null)', :'org_c', '{}', 'price'), 'VALIDATION_FAILED:%', 'an unknown sort is refused');
+select is((select jsonb_agg(p ->> 'name') from jsonb_array_elements(public.catalog_list_products(:'org_c'::uuid, '{}'::jsonb, 'name', 10,
+  jsonb_build_object('key', 'Repair', 'id', :'ps1'))) p), '["Tiered Tea"]'::jsonb, 'a name cursor works with the raw, mixed-case name');
+select tests.clear_auth();
+
+-- Every tree write takes the organization's advisory lock (rows are seeded with the trigger off)
+select (hashtextextended('catalog.category_tree:' || :'org_c', 0) >> 32) & 4294967295 as tree_hi,
+       hashtextextended('catalog.category_tree:' || :'org_c', 0) & 4294967295 as tree_lo \gset
+alter table public.product_categories disable trigger product_categories_guard_tree;
+insert into public.product_categories (id, organization_id, parent_id, name, slug, path, depth) values
+  (:'cc1'::uuid, :'org_c'::uuid, null, 'Root one', 'root-one', :'cc1', 1),
+  (:'cc2'::uuid, :'org_c'::uuid, null, 'Root two', 'root-two', :'cc2', 1);
+alter table public.product_categories enable trigger product_categories_guard_tree;
+select ok(not exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and classid::bigint = :tree_hi and objid::bigint = :tree_lo),
+  'the tree of C is not locked yet');
+select is((public.catalog_move_category(:'org_c'::uuid, :'cc2'::uuid, :'cc1'::uuid) ->> 'depth')::integer, 2, 'the move under the other root succeeds');
+select ok(exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and granted and classid::bigint = :tree_hi and objid::bigint = :tree_lo),
+  'catalog_move_category holds the tree lock of C until commit, serialising crossing moves and inserts');
+select throws_like(format('select public.catalog_move_category(%L, %L, %L)', :'org_c', :'cc1', :'cc2'), 'CATALOG_CATEGORY_CYCLE:%',
+  'the crossing move (root one under root two) now sees the first move and is refused as a cycle');
+select public.catalog_delete_category(:'org_c'::uuid, :'cc2'::uuid, null) as removed_c \gset
+select throws_like(format($i$ insert into public.product_categories (organization_id, parent_id, name, slug, path, depth) values (%L, %L, 'Orphan', 'orphan', 'x', 1) $i$, :'org_c', :'cc2'),
+  'CATALOG_CATEGORY_NOT_FOUND:%', 'nothing can be created under a deleted category');
 
 select * from finish();
 rollback;

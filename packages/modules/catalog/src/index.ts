@@ -255,24 +255,8 @@ export { parseInput } from './application/validate';
 // Contracts
 export * from './contracts';
 
-// Infrastructure
-export {
-  categoryRepositoryContract,
-  type CategoryRepositoryFixture,
-} from './infrastructure/__contracts__/category-repository.contract';
-export {
-  collectionRepositoryContract,
-  type CollectionRepositoryFixture,
-} from './infrastructure/__contracts__/collection-repository.contract';
-export {
-  productRepositoryContract,
-  type ProductRepositoryFixture,
-} from './infrastructure/__contracts__/product-repository.contract';
-export {
-  productSearchContract,
-  type ProductSearchFixture,
-} from './infrastructure/__contracts__/product-search.contract';
-export { spreadsheetCodecContract } from './infrastructure/__contracts__/spreadsheet-codec.contract';
+// Infrastructure. The Vitest contract suites in `infrastructure/__contracts__` are deliberately not
+// exported: importing this entry point must never load Vitest (or any dev dependency) at runtime.
 export { CsvSpreadsheetCodec, parseCsv, serializeCsv } from './infrastructure/csv-codec';
 export {
   createInMemoryCatalog,
@@ -297,7 +281,12 @@ export {
   IMAGE_FILE,
   IMAGE_FILE_2,
   MEMBER_A,
+  TEST_ORGANIZATION_A,
+  TEST_ORGANIZATION_B,
+  TEST_OWNER_A,
+  TEST_OWNER_B,
   createCatalogTestKit,
+  type CatalogTestHarness,
   type CatalogTestKit,
   type ContextOptions,
 } from './infrastructure/test-kit';

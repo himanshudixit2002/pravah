@@ -1,8 +1,16 @@
 import { asId } from '@pravah/kernel';
 import { WELL_KNOWN, money } from '@pravah/testing';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { type CustomerProps } from './customer';
-import { EXPORT_COLUMNS, customerToExportRow, parseImportTable } from './import';
+import { rfc4180Csv } from './csv';
+import {
+  EXPORT_COLUMNS,
+  customerToExportRow,
+  fromSpreadsheetSafe,
+  parseImportTable,
+  spreadsheetSafe,
+} from './import';
 
 describe('parseImportTable', () => {
   it('validates headers', () => {
@@ -135,5 +143,80 @@ describe('customerToExportRow', () => {
       '',
       '',
     ]);
+  });
+});
+
+describe('CSV injection guard', () => {
+  it('makes free-text cells that a spreadsheet would run as formulas inert', () => {
+    expect(spreadsheetSafe('=HYPERLINK("http://x","y")')).toBe('\'=HYPERLINK("http://x","y")');
+    expect(spreadsheetSafe('+1+2')).toBe("'+1+2");
+    expect(spreadsheetSafe('-2')).toBe("'-2");
+    expect(spreadsheetSafe('@SUM(A1)')).toBe("'@SUM(A1)");
+    expect(spreadsheetSafe('\tx')).toBe("'\tx");
+    expect(spreadsheetSafe("'=x")).toBe("''=x");
+    expect(spreadsheetSafe('Ravi = Kumar')).toBe('Ravi = Kumar');
+    expect(spreadsheetSafe("O'Neil")).toBe("O'Neil");
+    expect(spreadsheetSafe('')).toBe('');
+  });
+
+  it('round-trips every string', () => {
+    fc.assert(
+      fc.property(fc.string({ maxLength: 20 }), (value) => {
+        expect(fromSpreadsheetSafe(spreadsheetSafe(value))).toBe(value);
+      }),
+      { numRuns: 500 },
+    );
+    fc.assert(
+      fc.property(
+        fc.constantFrom('=', '+', '-', '@', '\t', "'"),
+        fc.string({ maxLength: 8 }),
+        (start, rest) => {
+          const value = `${start}${rest}`;
+          expect(fromSpreadsheetSafe(spreadsheetSafe(value))).toBe(value);
+        },
+      ),
+    );
+  });
+
+  it('exports dangerous names as text and imports them back unchanged', () => {
+    const customer: CustomerProps = {
+      id: asId('cccccccc-0000-4000-8000-000000000002'),
+      organizationId: WELL_KNOWN.organizationA,
+      displayName: '=cmd|"/c calc"!A1',
+      phone: '+919876543210',
+      email: null,
+      gstin: null,
+      isB2b: false,
+      birthday: null,
+      tags: ['-vip', 'ok'],
+      notes: '@risk',
+      consent: { marketing: false, whatsapp: false },
+      userId: null,
+      linkedAt: null,
+      mergedIntoId: null,
+      source: 'manual',
+      status: 'active',
+      version: 1,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      createdBy: null,
+      deletedAt: null,
+    };
+    const row = customerToExportRow(customer, null);
+    expect(row[0]).toBe('\'=cmd|"/c calc"!A1');
+    expect(row[1]).toBe('+919876543210');
+    expect(row[6]).toBe("'-vip;ok");
+    expect(row[7]).toBe("'@risk");
+    const csv = rfc4180Csv.serialize({ headers: [...EXPORT_COLUMNS], rows: [row] });
+    const table = rfc4180Csv.parse(csv);
+    expect(table.ok).toBe(true);
+    if (!table.ok) return;
+    const imported = parseImportTable(table.value);
+    expect(imported.ok && imported.value.rows[0]?.profile).toMatchObject({
+      displayName: '=cmd|"/c calc"!A1',
+      phone: '+919876543210',
+      tags: ['-vip', 'ok'],
+      notes: '@risk',
+    });
   });
 });

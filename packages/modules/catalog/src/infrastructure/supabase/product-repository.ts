@@ -156,9 +156,11 @@ export class SupabaseProductRepository implements ProductRepository {
     return ok(
       pageFromRows(products, query.page.limit, (product) => {
         const p = product.snapshot();
+        // the raw name: catalog_list_products lowers it with the same lower() it sorts by, so a
+        // JavaScript/Postgres case-mapping difference can never skip or repeat a row
         const key =
           query.sort === 'name'
-            ? p.name.toLowerCase()
+            ? p.name
             : query.sort === 'updated'
               ? p.updatedAt.toISOString()
               : p.createdAt.toISOString();

@@ -1,5 +1,6 @@
-import { asId, ok, type AsyncResult, type CustomerId, type UserId } from '@pravah/kernel';
+import { asId, err, ok, type AsyncResult, type CustomerId, type UserId } from '@pravah/kernel';
 import { type Contact } from '../../domain/contact';
+import { CustomerErrors } from '../../domain/errors';
 import {
   type LinkVerificationProps,
   type LinkVerificationView,
@@ -18,6 +19,7 @@ import {
   ConfirmLinkResultSchema,
   LinkedBusinessRowSchema,
   QrLinkResultSchema,
+  StartLinkResultSchema,
   VERIFICATION_COLUMNS,
   VerificationViewRowSchema,
   VerifiedContactRowSchema,
@@ -29,14 +31,21 @@ import {
 } from './rows';
 
 /**
- * Every write is a SQL function running as the signed-in user: the rate limit, the attempt counter and
- * the cross-organization linking must be atomic, and the OTP hash never leaves the database.
+ * Two clients, two trust levels (ADR-0074). `db` is the caller's session: confirming a code, reading
+ * the safe columns of their verifications and their linked businesses all run as the signed-in user
+ * under RLS. `server` is the service-role client, used only for the writes whose inputs a user must not
+ * choose: storing a code's hash for a contact (`customers_start_link`) and QR linking
+ * (`customers_link_by_qr`, which returns the recorded contact). Both take the user id from the use case.
  */
 export class SupabaseLinkVerificationRepository implements LinkVerificationRepository {
-  constructor(private readonly db: SupabaseLike) {}
+  constructor(
+    private readonly db: SupabaseLike,
+    private readonly server: SupabaseLike,
+  ) {}
 
   async start(verification: LinkVerificationProps): AsyncResult<LinkVerificationView> {
-    const { data, error } = await this.db.rpc(FUNCTIONS.startLink, {
+    const { data, error } = await this.server.rpc(FUNCTIONS.startLink, {
+      p_user_id: verification.userId,
       p_id: verification.id,
       p_contact_type: verification.contact.type,
       p_contact_value: verification.contact.value,
@@ -46,8 +55,12 @@ export class SupabaseLinkVerificationRepository implements LinkVerificationRepos
       p_max_attempts: verification.maxAttempts,
     });
     if (error) return failed(error);
-    const row = parseRow(VerificationViewRowSchema, data);
-    return row.ok ? ok(toVerificationView(row.value)) : row;
+    const row = parseRow(StartLinkResultSchema, data);
+    if (!row.ok) return row;
+    if (!row.value.matched) {
+      return err(CustomerErrors.LinkNoMatch({ contactType: verification.contact.type }));
+    }
+    return ok(toVerificationView(row.value));
   }
 
   async findById(id: LinkVerificationId): AsyncResult<LinkVerificationView | null> {
@@ -60,15 +73,6 @@ export class SupabaseLinkVerificationRepository implements LinkVerificationRepos
     if (data === null || data === undefined) return ok(null);
     const row = parseRow(VerificationViewRowSchema, data);
     return row.ok ? ok(toVerificationView(row.value)) : row;
-  }
-
-  async contactExists(contact: Contact): AsyncResult<boolean> {
-    const { data, error } = await this.db.rpc(FUNCTIONS.contactExists, {
-      p_contact_type: contact.type,
-      p_contact_value: contact.value,
-    });
-    if (error) return failed(error);
-    return ok(data === true);
   }
 
   async confirm(
@@ -115,12 +119,13 @@ export class SupabaseLinkVerificationRepository implements LinkVerificationRepos
   }
 
   async linkByQr(
-    _userId: UserId,
+    userId: UserId,
     customerId: CustomerId,
     _via: LinkVia,
     meta: UnitOfWorkMeta,
   ): AsyncResult<QrLinkOutcome> {
-    const { data, error } = await this.db.rpc(FUNCTIONS.linkByQr, {
+    const { data, error } = await this.server.rpc(FUNCTIONS.linkByQr, {
+      p_user_id: userId,
       p_customer_id: customerId,
       p_correlation_id: meta.correlationId ?? null,
     });

@@ -1,19 +1,25 @@
 import { CommonErrors, err } from '@pravah/kernel';
+import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { AttachFileUseCase } from './attach-file';
 import { createFilesTestBed, withRepositoryOverrides } from '../infrastructure/testing/test-bed';
 
 describe('AttachFileUseCase', () => {
-  it('re-points a file at an entity and bumps the version', async () => {
+  it('re-points a file at an entity, bumps the version and records who did it', async () => {
     const bed = createFilesTestBed();
     const file = await bed.uploadReady(bed.ownerA);
+    const member = bed.memberA();
     const result = await bed.files.attachFile.execute(
       { fileId: file.id, owner: { ownerType: 'product', ownerId: 'prod-42' } },
-      bed.ownerA,
+      member,
     );
     expect(result.ok).toBe(true);
     if (result.ok)
       expect(result.value).toMatchObject({ ownerType: 'product', ownerId: 'prod-42', version: 3 });
+    expect(bed.files.repository.all()[0]).toMatchObject({
+      createdBy: WELL_KNOWN.ownerA,
+      updatedBy: member.actorId,
+    });
     const invalid = await bed.files.attachFile.execute(
       { fileId: file.id, owner: { ownerType: 'Product', ownerId: 'x' } },
       bed.ownerA,

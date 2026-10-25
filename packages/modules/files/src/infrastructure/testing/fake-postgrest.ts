@@ -18,20 +18,48 @@ interface Filter {
 
 type Predicate = (row: Row) => boolean;
 
+const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Microseconds since the epoch for an ISO timestamp, as Postgres compares `timestamptz`: a value with
+ * microseconds must not collapse onto its millisecond (the bug keyset cursors are tested against).
+ */
+export function timestampMicros(value: unknown): bigint | null {
+  if (typeof value !== 'string') return null;
+  const match = TIMESTAMP.exec(value);
+  if (match === null) return null;
+  const wholeSecondMs = Date.parse(`${match[1] ?? ''}${match[3] ?? ''}`);
+  if (Number.isNaN(wholeSecondMs)) return null;
+  const fraction = BigInt((match[2] ?? '').padEnd(6, '0'));
+  return BigInt(wholeSecondMs) * 1000n + fraction;
+}
+
 function compare(a: unknown, b: unknown): number {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
+  const ta = timestampMicros(a);
+  const tb = timestampMicros(b);
+  if (ta !== null && tb !== null) return ta < tb ? -1 : ta > tb ? 1 : 0;
   const sa = String(a);
   const sb = String(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+/** Equality as Postgres sees it: timestamps by instant, everything else by its text form. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const ta = timestampMicros(a);
+  const tb = timestampMicros(b);
+  if (ta !== null && tb !== null) return ta === tb;
+  return (typeof a === 'string' || typeof a === 'number') && String(a) === String(b);
 }
 
 function evaluate(filter: Filter, row: Row): boolean {
   const actual = row[filter.column];
   switch (filter.op) {
     case 'eq':
-      return actual === filter.value || String(actual) === String(filter.value);
+      return same(actual, filter.value);
     case 'neq':
-      return actual !== filter.value && String(actual) !== String(filter.value);
+      return !same(actual, filter.value);
     case 'lte':
       return actual !== null && actual !== undefined && compare(actual, filter.value) <= 0;
     case 'lt':

@@ -1,33 +1,24 @@
-import { suggestHsn } from '../../domain/hsn';
 import { type HsnEntry } from '../../domain/hsn';
-import { previousDay } from '../../domain/iso-date';
 import { type RateScheduleEntry } from '../../domain/rate-schedule';
 import {
-  FUNCTIONS,
   TABLES,
   type SupabaseFilter,
   type SupabaseLike,
   type SupabaseResponse,
   type SupabaseTable,
 } from './client';
+import {
+  asString,
+  callTaxFunction,
+  compare,
+  type FakeTables,
+  type Row,
+} from './fake-tax-functions';
 
-type Row = Record<string, unknown>;
 type Predicate = (row: Row) => boolean;
 
-function asString(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint')
-    return value.toString();
-  return JSON.stringify(value);
-}
-
-function compare(a: unknown, b: unknown): number {
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  const sa = asString(a);
-  const sb = asString(b);
-  return sa < sb ? -1 : sa > sb ? 1 : 0;
-}
+/** PostgREST's `max_rows` in supabase/config.toml: no response carries more rows than this. */
+export const POSTGREST_MAX_ROWS = 1000;
 
 /** Parses PostgREST's `or` syntax far enough for the adapters: `a.is.null,a.gte.X`. */
 function parseOr(filters: string): Predicate {
@@ -54,6 +45,7 @@ function parseTerm(term: string): Predicate {
 class FakeFilter implements SupabaseFilter {
   private readonly predicates: Predicate[] = [];
   private readonly orders: { column: string; ascending: boolean }[] = [];
+  private limitCount: number | null = null;
 
   constructor(
     private readonly db: FakeSupabase,
@@ -72,6 +64,11 @@ class FakeFilter implements SupabaseFilter {
   in(column: string, values: readonly unknown[]): SupabaseFilter {
     const wanted = new Set(values.map(asString));
     this.predicates.push((row) => wanted.has(asString(row[column])));
+    return this;
+  }
+
+  gt(column: string, value: unknown): SupabaseFilter {
+    this.predicates.push((row) => row[column] != null && compare(row[column], value) > 0);
     return this;
   }
 
@@ -95,6 +92,11 @@ class FakeFilter implements SupabaseFilter {
 
   order(column: string, options?: { ascending?: boolean }): SupabaseFilter {
     this.orders.push({ column, ascending: options?.ascending ?? true });
+    return this;
+  }
+
+  limit(count: number): SupabaseFilter {
+    this.limitCount = count;
     return this;
   }
 
@@ -125,7 +127,9 @@ class FakeFilter implements SupabaseFilter {
         (a, b) => compare(a[order.column], b[order.column]) * (order.ascending ? 1 : -1),
       );
     }
-    return Promise.resolve({ data: out.map((r) => ({ ...r })), error: null });
+    // Like PostgREST: the requested limit, and never more than max_rows, without telling the caller.
+    const cap = Math.min(this.limitCount ?? Number.POSITIVE_INFINITY, this.db.maxRows);
+    return Promise.resolve({ data: out.slice(0, cap).map((r) => ({ ...r })), error: null });
   }
 }
 
@@ -134,20 +138,24 @@ export interface FakeSupabaseOptions {
   readonly hsn?: readonly HsnEntry[] | undefined;
   /** Rows for `gst_rate_schedule`, as domain entries. */
   readonly rates?: readonly RateScheduleEntry[] | undefined;
+  /** The server's row cap per response; defaults to PostgREST's 1000. */
+  readonly maxRows?: number | undefined;
 }
 
 /**
  * In-memory stand-in for supabase-js over this module's tables and SQL functions. It reproduces the
- * query semantics the adapters rely on (filters, `or` with `is.null`, `like`, ordering) and the behaviour
- * of each `tax_*` function, so adapter tests exercise real argument mapping and row parsing without
- * Postgres. Not a general PostgREST emulator.
+ * query semantics the adapters rely on (filters, `or` with `is.null`, `like`, ordering, `limit` and the
+ * silent `max_rows` cap) and the behaviour of each `tax_*` function, so adapter tests exercise real
+ * argument mapping and row parsing without Postgres. Not a general PostgREST emulator.
  */
 export class FakeSupabase implements SupabaseLike {
+  readonly maxRows: number;
   private readonly tables = new Map<string, Row[]>();
   private platformAdmin = false;
   private ledgerReadable = true;
 
   constructor(options: FakeSupabaseOptions = {}) {
+    this.maxRows = options.maxRows ?? POSTGREST_MAX_ROWS;
     for (const e of options.hsn ?? []) {
       this.table(TABLES.hsnMaster).push({
         code: e.code,
@@ -161,7 +169,7 @@ export class FakeSupabase implements SupabaseLike {
     for (const r of options.rates ?? []) this.table(TABLES.rateSchedule).push(rateRow(r));
   }
 
-  /** Simulates `app.is_platform_admin()` for the admin function. */
+  /** Simulates `app.is_platform_admin()` for the admin functions. */
   setPlatformAdmin(flag: boolean): void {
     this.platformAdmin = flag;
   }
@@ -193,143 +201,18 @@ export class FakeSupabase implements SupabaseLike {
   }
 
   rpc(fn: string, args: Record<string, unknown> = {}): PromiseLike<SupabaseResponse> {
+    const tables: FakeTables = {
+      table: (name) => this.table(name),
+      replace: (name, rows) => this.tables.set(name, rows),
+      hasTable: (name) => this.tables.has(name),
+      isPlatformAdmin: () => this.platformAdmin,
+    };
     try {
-      return Promise.resolve({ data: this.call(fn, args), error: null });
+      return Promise.resolve({ data: callTaxFunction(tables, fn, args), error: null });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       return Promise.resolve({ data: null, error: { message, code: 'P0001' } });
     }
-  }
-
-  private call(fn: string, a: Record<string, unknown>): unknown {
-    switch (fn) {
-      case FUNCTIONS.rateFor:
-        return this.rateFor(asString(a.p_hsn_sac), asString(a.p_on));
-      case FUNCTIONS.suggestHsn: {
-        const entries = this.table(TABLES.hsnMaster).map(toHsnEntry);
-        return suggestHsn(entries, asString(a.p_query), Number(a.p_limit)).map((e) =>
-          this.table(TABLES.hsnMaster).find((r) => r.code === e.code),
-        );
-      }
-      case FUNCTIONS.adminUpsertRate:
-        return this.adminUpsertRate(a);
-      case FUNCTIONS.ledgerUpsert:
-        return this.ledgerUpsert(a.p_entry as Row);
-      case FUNCTIONS.ledgerReverse: {
-        const row = this.table(TABLES.ledger).find(
-          (r) => r.document_type === a.p_document_type && r.document_id === a.p_document_id,
-        );
-        if (!row || row.organization_id !== a.p_organization_id || row.reversed_by != null)
-          return false;
-        row.reversed_by = a.p_reversed_by;
-        return true;
-      }
-      case FUNCTIONS.counterpartyGstin: {
-        const table = a.p_kind === 'customer' ? 'customers' : 'vendors';
-        if (!this.tables.has(table)) return null;
-        const row = this.table(table).find(
-          (r) => r.id === a.p_id && r.organization_id === a.p_organization_id,
-        );
-        return row?.gstin ?? null;
-      }
-      default:
-        throw new Error(`FakeSupabase: unknown function ${fn}`);
-    }
-  }
-
-  private rateFor(code: string, on: string): Row | null {
-    let best: Row | null = null;
-    for (const row of this.table(TABLES.rateSchedule)) {
-      const hsn = asString(row.hsn_sac);
-      const from = asString(row.effective_from);
-      const to = row.effective_to == null ? null : asString(row.effective_to);
-      if (!code.startsWith(hsn) || from > on || (to !== null && to < on)) continue;
-      if (
-        best === null ||
-        hsn.length > asString(best.hsn_sac).length ||
-        (hsn.length === asString(best.hsn_sac).length && from > asString(best.effective_from))
-      ) {
-        best = row;
-      }
-    }
-    return best ? { ...best } : null;
-  }
-
-  private adminUpsertRate(a: Record<string, unknown>): Row {
-    if (!this.platformAdmin) throw new Error('FORBIDDEN: platform admin only');
-    const rows = this.table(TABLES.rateSchedule).filter((r) => r.id !== a.p_id);
-    const hsn = asString(a.p_hsn_sac);
-    const from = asString(a.p_effective_from);
-    const to = a.p_effective_to == null ? null : asString(a.p_effective_to);
-    if (a.p_close_previous === true) {
-      for (const r of rows) {
-        if (r.hsn_sac === hsn && r.effective_to == null && asString(r.effective_from) < from) {
-          r.effective_to = previousDay(from);
-        }
-      }
-    }
-    const clash = rows.find((r) => {
-      if (r.hsn_sac !== hsn) return false;
-      const rTo = r.effective_to == null ? '9999-12-31' : asString(r.effective_to);
-      return asString(r.effective_from) <= (to ?? '9999-12-31') && from <= rTo;
-    });
-    if (clash) throw new Error(`TAX_RATE_OVERLAP: ${hsn} overlaps ${asString(clash.id)}`);
-    const row: Row = {
-      id: a.p_id,
-      hsn_sac: hsn,
-      rate_bp: Number(a.p_rate_bp),
-      cess_bp: Number(a.p_cess_bp ?? 0),
-      effective_from: from,
-      effective_to: to,
-      description: a.p_description ?? null,
-      is_service: hsn.startsWith('99'),
-    };
-    rows.push(row);
-    this.tables.set(TABLES.rateSchedule, rows);
-    return { ...row };
-  }
-
-  private ledgerUpsert(entry: Row): Row {
-    const rows = this.table(TABLES.ledger);
-    const numeric = (v: unknown) => Number(v);
-    const normalized: Row = {
-      ...entry,
-      taxable_minor: numeric(entry.taxable_minor),
-      cgst_minor: numeric(entry.cgst_minor),
-      sgst_minor: numeric(entry.sgst_minor),
-      igst_minor: numeric(entry.igst_minor),
-      cess_minor: numeric(entry.cess_minor),
-      total_minor: numeric(entry.total_minor),
-      rate_buckets: (entry.rate_buckets as Row[]).map((b) => ({
-        ...b,
-        rate_bp: numeric(b.rate_bp),
-        taxable_minor: numeric(b.taxable_minor),
-        cgst_minor: numeric(b.cgst_minor),
-        sgst_minor: numeric(b.sgst_minor),
-        igst_minor: numeric(b.igst_minor),
-        cess_minor: numeric(b.cess_minor),
-      })),
-      hsn_lines: (entry.hsn_lines as Row[]).map((l) => ({
-        ...l,
-        quantity_scaled: l.quantity_scaled == null ? null : numeric(l.quantity_scaled),
-        taxable_minor: numeric(l.taxable_minor),
-        tax_minor: numeric(l.tax_minor),
-      })),
-    };
-    const index = rows.findIndex(
-      (r) => r.document_type === entry.document_type && r.document_id === entry.document_id,
-    );
-    if (index >= 0) {
-      const existing = rows[index] ?? {};
-      rows[index] = {
-        ...normalized,
-        id: existing.id,
-        reversed_by: existing.reversed_by ?? normalized.reversed_by,
-      };
-      return { ...(rows[index] ?? normalized) };
-    }
-    rows.push(normalized);
-    return { ...normalized };
   }
 }
 
@@ -343,16 +226,5 @@ function rateRow(r: RateScheduleEntry): Row {
     effective_to: r.effectiveTo,
     description: r.description,
     is_service: r.isService,
-  };
-}
-
-function toHsnEntry(row: Row): HsnEntry {
-  return {
-    code: asString(row.code),
-    description: asString(row.description),
-    defaultRateBasisPoints: BigInt(asString(row.default_rate_bp)),
-    defaultCessBasisPoints: BigInt(asString(row.default_cess_bp)),
-    isService: row.is_service === true,
-    chapter: asString(row.chapter),
   };
 }
