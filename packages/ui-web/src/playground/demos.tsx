@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { Money as MoneyValue } from '@pravah/kernel';
 import {
   Calendar as CalendarIcon,
   Download,
@@ -12,6 +11,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { PLAYGROUND_TODAY, money } from './fixtures';
 import { Button } from '../components/button';
 import { Calendar, type DateRange } from '../components/calendar';
 import { Combobox, type ComboboxOption } from '../components/combobox';
@@ -88,11 +88,6 @@ import { z } from 'zod';
 import { Badge } from '../components/badge';
 import { Stepper } from '../components/stepper';
 
-/** Deterministic "today" so the playground renders identically on every visit. */
-export const PLAYGROUND_TODAY = new Date(2026, 9, 21);
-
-export const money = (minor: number) => MoneyValue.of(minor, 'INR');
-
 export function StatefulInput({
   initial = '',
   ...props
@@ -144,7 +139,7 @@ export function MoneyDemo({
         disabled={disabled}
         placeholder="0.00"
       />
-      <span className="text-muted-foreground text-xs">minor units: {value ?? '—'}</span>
+      <span className="text-xs text-muted-foreground">minor units: {value ?? '—'}</span>
     </div>
   );
 }
@@ -170,7 +165,7 @@ export function PhoneDemo({
         invalid={invalid}
         placeholder="98765 43210"
       />
-      <span className="text-muted-foreground text-xs">
+      <span className="text-xs text-muted-foreground">
         {value ?? '—'} {value ? (valid ? '✓ valid' : '✗ invalid') : ''}
       </span>
     </div>
@@ -452,10 +447,6 @@ export function FilesDemo({ initial = [] }: { initial?: File[] }) {
       progress={{ 'invoice.pdf': 60 }}
     />
   );
-}
-
-export function sampleFile(name: string, size: number, type: string): File {
-  return new File([new Uint8Array(size)], name, { type });
 }
 
 const invoiceSchema = z.object({
@@ -859,10 +850,10 @@ export function ScratchDemo({ revealed }: { revealed?: boolean }) {
   return (
     <ScratchCard revealed={revealed} onRevealed={() => void celebrate({ preset: 'burst' })}>
       <div className="text-center">
-        <p className="text-muted-foreground text-xs font-semibold tracking-widest uppercase">
+        <p className="text-xs font-semibold tracking-widest text-muted-foreground uppercase">
           You won
         </p>
-        <p className="font-display text-primary text-3xl font-extrabold">₹100 off</p>
+        <p className="font-display text-3xl font-extrabold text-primary">₹100 off</p>
       </div>
     </ScratchCard>
   );
@@ -931,14 +922,14 @@ export function DrawDemo({ autoStart }: { autoStart?: boolean }) {
 
 export function ShellDemo() {
   return (
-    <div className="border-border h-[32rem] overflow-hidden rounded-xl border">
+    <div className="h-[32rem] overflow-hidden rounded-xl border border-border">
       <AppShell
         className="h-full min-h-0"
         sidebarProps={{ storage: memoryStorage(), shortcut: null }}
         sidebar={
           <Sidebar className="h-full">
             <SidebarHeader>
-              <span className="font-display text-primary text-lg font-bold">Pravah</span>
+              <span className="font-display text-lg font-bold text-primary">Pravah</span>
             </SidebarHeader>
             <SidebarContent>
               <SidebarGroup>

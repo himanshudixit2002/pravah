@@ -112,7 +112,6 @@ import {
   MoneyDemo,
   NumberDemo,
   OtpDemo,
-  PLAYGROUND_TODAY,
   PaginationDemo,
   PaletteDemo,
   PhoneDemo,
@@ -128,9 +127,8 @@ import {
   ThemeDemo,
   ToastDemo,
   WheelDemo,
-  money,
-  sampleFile,
 } from './demos';
+import { PLAYGROUND_TODAY, money, sampleFile } from './fixtures';
 
 export interface PlaygroundState {
   label: string;
@@ -1021,7 +1019,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
             </Button>
           }
         >
-          <p className="text-muted-foreground text-sm">GST 18% · Composition scheme off</p>
+          <p className="text-sm text-muted-foreground">GST 18% · Composition scheme off</p>
         </Section>
       ),
     },
@@ -1277,7 +1275,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <div className="bg-muted mt-2 rounded-md p-3 text-sm">CGST ₹112.50 · SGST ₹112.50</div>
+            <div className="mt-2 rounded-md bg-muted p-3 text-sm">CGST ₹112.50 · SGST ₹112.50</div>
           </CollapsibleContent>
         </Collapsible>
       ),
@@ -1287,7 +1285,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
     {
       label: 'Vertical',
       render: () => (
-        <ScrollArea className="border-border h-40 w-64 rounded-md border p-3">
+        <ScrollArea className="h-40 w-64 rounded-md border border-border p-3">
           <div className="grid gap-2 text-sm">
             {Array.from({ length: 20 }, (_, i) => (
               <span key={i}>Line item {i + 1}</span>
@@ -1299,7 +1297,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
     {
       label: 'Horizontal',
       render: () => (
-        <ScrollArea orientation="horizontal" className="border-border w-full rounded-md border p-3">
+        <ScrollArea orientation="horizontal" className="w-full rounded-md border border-border p-3">
           <div className="flex w-max gap-3">
             {Array.from({ length: 12 }, (_, i) => (
               <Card key={i} padding="sm" className="w-40">
@@ -1388,7 +1386,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
       label: 'Right-click area',
       render: () => (
         <ContextMenu>
-          <ContextMenuTrigger className="border-border text-muted-foreground flex h-32 items-center justify-center rounded-lg border border-dashed text-sm">
+          <ContextMenuTrigger className="flex h-32 items-center justify-center rounded-lg border border-dashed border-border text-sm text-muted-foreground">
             Right-click here
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -1566,7 +1564,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
     {
       label: 'Counters',
       render: () => (
-        <Frame className="font-display flex gap-8 text-4xl font-bold">
+        <Frame className="flex gap-8 font-display text-4xl font-bold">
           <AnimatedNumber value={1284500} prefix="₹" />
           <AnimatedNumber value={98.6} format={(v) => v.toFixed(1)} suffix="%" />
           <NumberTicker value={2048} />
@@ -1701,7 +1699,7 @@ export const playgroundCatalog: PlaygroundEntry[] = [
             <Container
               key={size}
               size={size}
-              className="bg-muted rounded-md py-2 text-center text-xs"
+              className="rounded-md bg-muted py-2 text-center text-xs"
             >
               {size}
             </Container>
