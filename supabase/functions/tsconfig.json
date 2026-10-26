@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "../../packages/config/tsconfig/base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "paths": {
+      "@pravah/kernel": ["../../packages/kernel/src/index.ts"],
+      "@pravah/events": ["../../packages/events/src/index.ts"],
+      "@pravah/identity-access": ["../../packages/modules/identity-access/src/index.ts"],
+      "@pravah/organizations": ["../../packages/modules/organizations/src/index.ts"],
+      "@pravah/billing-plans": ["../../packages/modules/billing-plans/src/index.ts"],
+      "@pravah/files": ["../../packages/modules/files/src/index.ts"],
+      "@pravah/audit": ["../../packages/modules/audit/src/index.ts"],
+      "@pravah/notifications": ["../../packages/modules/notifications/src/index.ts"],
+      "@pravah/customers": ["../../packages/modules/customers/src/index.ts"],
+      "@pravah/tax": ["../../packages/modules/tax/src/index.ts"],
+      "@supabase/supabase-js": ["../../packages/modules/files/node_modules/@supabase/supabase-js"],
+      "vitest": ["../../packages/events/node_modules/vitest"]
+    }
+  },
+  "include": ["**/*.ts", "vitest.config.mts"],
+  "exclude": ["_dist", "_build", "*/index.ts"]
+}

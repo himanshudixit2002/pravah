@@ -1,0 +1,17 @@
+{
+  "imports": {
+    "@pravah/kernel": "../../packages/kernel/src/index.ts",
+    "@pravah/events": "../../packages/events/src/index.ts",
+    "@pravah/identity-access": "../../packages/modules/identity-access/src/index.ts",
+    "@pravah/organizations": "../../packages/modules/organizations/src/index.ts",
+    "@pravah/billing-plans": "../../packages/modules/billing-plans/src/index.ts",
+    "@pravah/files": "../../packages/modules/files/src/index.ts",
+    "@pravah/audit": "../../packages/modules/audit/src/index.ts",
+    "@pravah/notifications": "../../packages/modules/notifications/src/index.ts",
+    "@pravah/customers": "../../packages/modules/customers/src/index.ts",
+    "@pravah/tax": "../../packages/modules/tax/src/index.ts",
+    "zod": "npm:zod@4.6.7",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.118.0",
+    "postgres": "npm:postgres@3.4.7"
+  }
+}
