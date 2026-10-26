@@ -40,7 +40,7 @@ Status values: done, in progress, not started, blocked.
 | 12 | orders-fulfillment module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/orders-fulfillment-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 13 | engagement module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/engagement-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 14 | Web shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/web-shell-status.md` if it exists, audit against the brief, finish, run its checks |
-| 15 | Mobile shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/mobile-shell-status.md` if it exists, audit against the brief, finish, run its checks |
+| 15 | Mobile shell | done | d1b5889 | typecheck, lint, 89 Jest tests and the Android export pass; wired identity-access (client side), organizations, billing-plans, notifications, catalog; customers waits for server-side link flows. expo-doctor 19/20 (patch bumps need a dependency change). `TODO(later-bundle-fonts)`; `apps/mobile/NEEDS.md` lists missing optional packages |
 | 16 | Wire every module into both apps | not started | | |
 | 17 | Edge Functions, event worker, scheduled jobs | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/edge-functions-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 18 | Demo seed data | not started | | |
@@ -53,8 +53,8 @@ Status values: done, in progress, not started, blocked.
 | 25 | Web: accounting, reports, GST | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-finance-status.md` if it exists, then finish |
 | 26 | Web: campaigns, vouchers, claims, draws, loyalty, reviews | not started | | |
 | 27 | Web: platform admin console | not started | | |
-| 28 | Mobile: customer mode | not started | | |
-| 29 | Mobile: business mode | not started | | |
+| 28 | Mobile: customer mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-customer-status.md` if it exists |
+| 29 | Mobile: business mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-business-status.md` if it exists |
 | 30 | Documentation | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/docs-status.md` if it exists, then finish |
 | 31 | End-to-end verification | not started | | |
 
