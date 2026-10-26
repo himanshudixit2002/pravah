@@ -215,8 +215,13 @@ export class FakeQuery implements PromiseLike<PostgrestResult> {
         return error === null ? this.finish([action.row]) : { data: null, error };
       }
       case 'update': {
-        const updated = this.matching().map((row) => this.table.update(row, action.patch));
-        return this.finish(updated);
+        const rows = this.matching();
+        // One statement: if the write trigger refuses any row, no row changes.
+        for (const row of rows) {
+          const refused = this.table.refusesApiUpdate(row, action.patch);
+          if (refused !== null) return { data: null, error: refused };
+        }
+        return this.finish(rows.map((row) => this.table.update(row, action.patch)));
       }
       case 'delete': {
         const rows = this.matching();
@@ -244,6 +249,11 @@ export interface FakeTableOptions {
   readonly defaults?: Row;
   /** A check constraint: return an error to reject the row. */
   readonly check?: (row: Row) => SupabaseErrorLike | null;
+  /**
+   * A write trigger on updates that arrive through the API (`FakeQuery`): return an error to refuse the
+   * change. RPC stand-ins call `update` directly, as a security definer function writes as its owner.
+   */
+  readonly guardUpdate?: (before: Row, after: Row) => SupabaseErrorLike | null;
 }
 
 /** One table with the triggers the foundation attaches: audit timestamps and version bumps. */
@@ -252,6 +262,7 @@ export class FakeTable {
   private readonly uniqueColumns: readonly string[];
   private readonly defaults: Row;
   private readonly check: (row: Row) => SupabaseErrorLike | null;
+  private readonly guardUpdate: (before: Row, after: Row) => SupabaseErrorLike | null;
 
   constructor(
     private readonly clock: Clock,
@@ -260,6 +271,12 @@ export class FakeTable {
     this.uniqueColumns = options.unique ?? ['id'];
     this.defaults = options.defaults ?? {};
     this.check = options.check ?? (() => null);
+    this.guardUpdate = options.guardUpdate ?? (() => null);
+  }
+
+  /** What the write trigger says about `patch` applied to `row` by an API caller; `null` allows it. */
+  refusesApiUpdate(row: Row, patch: Row): SupabaseErrorLike | null {
+    return this.guardUpdate(row, { ...row, ...patch });
   }
 
   insert(row: Row): SupabaseErrorLike | null {

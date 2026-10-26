@@ -22,6 +22,7 @@ export interface StoredObjectInfo {
   readonly checksum: string | null;
 }
 
+/** A signed, expiring download URL. */
 export interface SignedUrl {
   readonly url: string;
   readonly expiresAt: Date;
@@ -64,6 +65,7 @@ export interface PublicFileRef {
   readonly height: number | null;
 }
 
+/** One page of the files attached to one entity of an organization. */
 export interface OwnerFilesQuery {
   readonly organizationId: OrganizationId;
   readonly ownerType: string;
@@ -88,7 +90,11 @@ export interface FileRepository {
    */
   findPublicRef(id: FileId): AsyncResult<PublicFileRef | null>;
   finalize(file: StoredFile): AsyncResult<StoredFile>;
-  /** Optimistic concurrency on `version`; a stale file returns `CommonErrors.Conflict`. */
+  /**
+   * Persists an attach or a soft delete, with optimistic concurrency on `version` (a stale file returns
+   * `CommonErrors.Conflict`). It never confirms an upload (that is `finalize`) nor revives a deleted
+   * file: either returns `CommonErrors.InvalidStateTransition` (the write trigger in Supabase).
+   */
   save(file: StoredFile): AsyncResult<StoredFile>;
   listForOwner(query: OwnerFilesQuery): AsyncResult<Page<StoredFile>>;
   /** Bytes of organization-owned pending and ready files. */

@@ -1,9 +1,10 @@
 -- pgTAP: files module. Tenant isolation for public.files (no anonymous or cross-tenant row reads, whatever
 -- the visibility), owners, members without file.upload, customers, platform admins, the public lookup,
--- the write guard, files_finalize transitions and event, constraints, files_quota_used, and the storage
+-- the write guard (identity, state machine, content facts only through files_finalize), files_finalize
+-- transitions, event and organization quota, constraints, files_quota_used, and the storage
 -- bucket/object policies run against stand-in storage tables.
 begin;
-select plan(136);
+select plan(167);
 
 -- schema
 select has_table('public', 'files', 'files table exists');
@@ -15,13 +16,21 @@ select has_function('app', 'files_writable', array['uuid', 'uuid'], 'files_writa
 select has_function('app', 'files_insertable', array['uuid', 'uuid'], 'files_insertable helper exists');
 select has_function('app', 'files_object_writable', array['text', 'text'], 'files_object_writable helper exists');
 select has_function('app', 'files_max_bytes', array['text'], 'files_max_bytes helper exists');
+select has_function('app', 'files_quota_limit', array['uuid'], 'files_quota_limit helper exists');
 select has_function('app', 'files_install_storage', 'storage installer exists');
 select has_trigger('public', 'files', 'files_before_write', 'write guard trigger exists');
 select is(app.files_max_bytes('image/png'), 10485760::bigint, 'png capped at 10 MB');
 select is(app.files_max_bytes('application/pdf'), 26214400::bigint, 'pdf capped at 25 MB');
 select is(app.files_max_bytes('text/csv'), 52428800::bigint, 'csv capped at 50 MB');
 select is(app.files_max_bytes('application/zip'), null::bigint, 'unknown content types have no cap');
+select is(app.files_quota_limit(gen_random_uuid()), 2147483648::bigint, 'every organization gets the 2 GB default quota (DEFAULT_STORAGE_QUOTA_BYTES)');
 select ok(not app.files_install_storage(), 'storage installer is a no-op without a storage schema');
+
+-- who may read rows at all: no anonymous or public-row policy, no privilege for anon whatever the defaults
+select policies_are('public', 'files', array['files_select_members', 'files_insert_uploaders', 'files_update_uploaders'],
+  'files has member, owner and platform-admin policies only: no public-row policy and no delete policy');
+select policy_roles_are('public', 'files', 'files_select_members', array['authenticated'], 'only signed-in users have a read policy on files');
+select table_privs_are('public', 'files', 'anon', array[]::text[], 'anon holds no privilege on files (public bytes do not make rows public)');
 
 -- fixtures (superuser)
 select tests.two_tenants('files') as fixture \gset
@@ -85,6 +94,17 @@ select lives_ok(
   'owner A can insert an organization file (file.upload via owner wildcard)');
 select id as file_a4 from public.files where path = :'org_a' || '/import/a4.csv' \gset
 select is((select created_by from public.files where id = :'file_a4'::uuid), :'owner_a'::uuid, 'created_by is the caller');
+select throws_ok(
+  format($i$ insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, status, owner_type, owner_id)
+    values (%L, 'private-docs', %L, 'text/csv', 50, 'private', 'import', 'ready', 'organization', %L) $i$, :'org_a', :'org_a' || '/import/ready.csv', :'org_a'),
+  '23514', null, 'a client cannot insert a ready file: only files_finalize confirms an upload');
+select throws_ok(
+  format($i$ insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id, checksum)
+    values (%L, 'private-docs', %L, 'text/csv', 50, 'private', 'import', 'organization', %L, 'forged') $i$, :'org_a', :'org_a' || '/import/sum.csv', :'org_a'),
+  '23514', null, 'a client cannot record a checksum for bytes nobody verified');
+select throws_ok(format($i$ update public.files set status = 'ready' where id = %L $i$, :'file_a3'),
+  '23514', 'INVALID_STATE_TRANSITION: pending -> ready (only files_finalize confirms an upload)',
+  'a client cannot mark its own pending file ready with a direct update');
 update public.files set owner_type = 'hacked' where id = :'file_b1'::uuid;
 select is((select count(*) from public.files where owner_type = 'hacked'), 0::bigint, 'cross-tenant update is a no-op for A');
 delete from public.files where id = :'file_a1'::uuid;
@@ -94,6 +114,7 @@ select ok(not app.files_object_writable('public-media', :'org_b' || '/product_im
 select ok(not app.files_object_writable('private-docs', :'org_a' || '/invoice_pdf/a2.pdf'), 'storage object of a ready file is not writable');
 select is(public.files_quota_used(:'org_a'::uuid), 3650::bigint, 'quota sums live pending+ready organization files, not user-owned claims');
 select throws_ok(format('select public.files_quota_used(%L)', :'org_b'), 'P0001', 'FORBIDDEN: not a member of organization ' || :'org_b', 'owner A cannot read quota of B');
+select throws_ok(format('select app.files_quota_limit(%L)', :'org_a'), '42501', null, 'clients cannot call the quota limit helper');
 
 -- finalize as owner A
 select throws_ok(format('select public.files_finalize(%L, 1)', :'file_b1'), 'P0001', 'FORBIDDEN: file.upload required', 'owner A cannot finalize a file of B');
@@ -110,6 +131,9 @@ select is((select checksum from public.files where id = :'file_a1'::uuid), 'sum-
 select is((select version from public.files where id = :'file_a1'::uuid), 2, 'version bumped by the trigger');
 select is((select updated_by from public.files where id = :'file_a1'::uuid), :'owner_a'::uuid, 'updated_by is the actor');
 select throws_ok(format('select public.files_finalize(%L, 1)', :'file_a1'), 'P0001', 'INVALID_STATE_TRANSITION: ready -> ready', 'finalizing twice is an invalid transition');
+select throws_ok(format($i$ update public.files set size_bytes = 1 where id = %L $i$, :'file_a1'),
+  '23514', 'VALIDATION_FAILED: only files_finalize records an upload''s size, dimensions and checksum',
+  'a client cannot shrink the recorded size of a ready file to slip under the quota');
 select ok(not app.files_object_writable('public-media', :'org_a' || '/logo/a1.png'), 'storage object is no longer writable once ready');
 select is(public.files_quota_used(:'org_a'::uuid), 3649::bigint, 'quota follows the finalized size');
 select tests.clear_auth();
@@ -213,6 +237,7 @@ select lives_ok(
   'a platform admin can insert a file for any organization');
 update public.files set owner_type = 'product', owner_id = 'p-b' where id = :'file_b1'::uuid;
 select is((select owner_type || ':' || owner_id from public.files where id = :'file_b1'::uuid), 'product:p-b', 'a platform admin can update any organization''s file');
+select ok(app.files_object_writable('public-media', :'org_b' || '/product_image/b1.png'), 'a platform admin may write the bytes of any pending intent');
 select is((select public.files_finalize(:'file_b1'::uuid, 6000) ->> 'status'), 'ready', 'a platform admin can finalize any organization''s file');
 select is((select updated_by from public.files where id = :'file_b1'::uuid), :'admin'::uuid, 'the admin is recorded as the last writer');
 select is(public.files_quota_used(:'org_b'::uuid), 6010::bigint, 'a platform admin can read any organization''s quota');
@@ -222,7 +247,7 @@ select tests.clear_auth();
 -- Anonymous: no table privilege at all, no writes, no functions except the public lookup
 -- ---------------------------------------------------------------------------
 select tests.authenticate_as_anon();
-select throws_ok('select count(*) from public.files', '42501', null, 'anon has no select privilege on files (public bytes do not make rows public)');
+select throws_ok('select count(*) from public.files', '42501', null, 'anon cannot select files (public bytes do not make rows public)');
 select throws_ok(
   format($i$ insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id)
     values (%L, 'public-media', %L, 'image/png', 1, 'public', 'logo', 'organization', %L) $i$, :'org_a', :'org_a' || '/logo/anon.png', :'org_a'),
@@ -250,7 +275,8 @@ select is((select actor_id from public.outbox_events where name = 'FileUploaded'
 select is(public.files_public_ref(:'file_a3'::uuid) ->> 'id', :'file_a3', 'a public file becomes locatable once ready');
 
 -- ---------------------------------------------------------------------------
--- Write guard: identity, location and type are fixed at insert; the writer comes from the JWT
+-- Write guard: identity, location and type are fixed at insert; the writer comes from the JWT; status
+-- follows the state machine for every writer; clients attach and soft-delete but never confirm uploads
 -- ---------------------------------------------------------------------------
 select tests.authenticate_as(:'owner_a'::uuid);
 select throws_ok(format($i$ update public.files set organization_id = %L where id = %L $i$, :'org_b', :'file_a4'), '23514', null, 'a writer cannot move a file to another organization');
@@ -262,8 +288,19 @@ select is((select owner_type || ':' || updated_by from public.files where id = :
 insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id, created_by, updated_by)
 values (:'org_a'::uuid, 'private-docs', :'org_a' || '/import/a5.csv', 'text/csv', 1, 'private', 'import', 'organization', :'org_a', :'owner_b'::uuid, :'owner_b'::uuid);
 select is((select created_by || '|' || updated_by from public.files where path = :'org_a' || '/import/a5.csv'), :'owner_a' || '|' || :'owner_a', 'created_by and updated_by are the caller on insert');
+insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id)
+values (:'org_a'::uuid, 'private-docs', :'org_a' || '/import/a6.csv', 'text/csv', 1, 'private', 'import', 'organization', :'org_a')
+returning id as file_a6 \gset
+select lives_ok(format($i$ update public.files set status = 'deleted', deleted_at = now() where id = %L $i$, :'file_a6'), 'a writer soft-deletes a file with a direct update');
+select throws_ok(format($i$ update public.files set status = 'pending', deleted_at = null where id = %L $i$, :'file_a6'), '23514', null, 'a writer cannot bring a deleted file back');
 select tests.clear_auth();
-select throws_ok(format($i$ update public.files set owner_user_id = %L where id = %L $i$, :'customer', :'file_u1'), '23514', null, 'not even the service role re-addresses a file');
+select is((select status || ':' || updated_by from public.files where id = :'file_a6'::uuid), 'deleted:' || :'owner_a', 'the soft delete is recorded with its author');
+-- the service role is trusted with content facts, never with identity or the state machine
+set local role service_role;
+select throws_ok(format($i$ update public.files set owner_user_id = %L where id = %L $i$, :'owner_a', :'file_u1'), '23514', null, 'not even the service role re-addresses a file');
+select throws_ok(format($i$ update public.files set organization_id = %L where id = %L $i$, :'org_b', :'file_c1'), '23514', null, 'not even the service role moves a claim to another business');
+select throws_ok(format($i$ update public.files set status = 'ready', deleted_at = null where id = %L $i$, :'file_d1'), '23514', 'INVALID_STATE_TRANSITION: deleted -> ready', 'a deleted file stays deleted, even for the service role');
+reset role;
 
 -- ---------------------------------------------------------------------------
 -- Constraints (superuser)
@@ -306,10 +343,42 @@ select throws_ok(format($i$ insert into public.files (organization_id, bucket, p
   '23514', null, 'file_name is capped at 255 characters');
 select is((select file_name from public.files where id = :'file_a1'::uuid), 'logo.png', 'file_name is stored for display');
 
--- quota excludes soft-deleted rows: a1 999 + a2 2500 + a3 100 + a4 50 + a5 1, then a2 leaves
+-- quota excludes soft-deleted rows: a1 999 + a2 2500 + a3 100 + a4 50 + a5 1 (a6 was withdrawn), then a2 leaves
 select is(public.files_quota_used(:'org_a'::uuid), 3650::bigint, 'quota before the soft delete');
 update public.files set status = 'deleted', deleted_at = now() where id = :'file_a2'::uuid;
 select is(public.files_quota_used(:'org_a'::uuid), 1150::bigint, 'soft-deleted files leave the quota');
+
+-- ---------------------------------------------------------------------------
+-- Organization quota at finalize (2 GB): organization D holds forty 50 MB spreadsheets and two 1-byte
+-- reservations, leaving 50331647 bytes (48 MB minus one byte) for the next upload.
+-- ---------------------------------------------------------------------------
+select tests.create_user('files-owner-d@example.com') as owner_d \gset
+select tests.create_org(:'owner_d'::uuid, 'files-d') as org_d \gset
+insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, status, owner_type, owner_id)
+select :'org_d'::uuid, 'private-docs', :'org_d' || '/import/bulk-' || n || '.csv', 'text/csv', 52428800, 'private', 'import', 'ready', 'organization', :'org_d'
+from generate_series(1, 40) as n;
+insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id)
+values (:'org_d'::uuid, 'private-docs', :'org_d' || '/import/q1.csv', 'text/csv', 1, 'private', 'import', 'organization', :'org_d')
+returning id as file_q1 \gset
+insert into public.files (organization_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id)
+values (:'org_d'::uuid, 'private-docs', :'org_d' || '/import/q2.csv', 'text/csv', 1, 'private', 'import', 'organization', :'org_d')
+returning id as file_q2 \gset
+insert into public.files (organization_id, owner_user_id, bucket, path, content_type, size_bytes, visibility, purpose, owner_type, owner_id)
+values (:'org_d'::uuid, :'customer'::uuid, 'private-docs', 'users/' || :'customer' || '/claim_upload/cd.pdf', 'application/pdf', 1, 'private', 'claim_upload', 'user', :'customer')
+returning id as file_cd \gset
+
+select tests.authenticate_as(:'owner_d'::uuid);
+select is(public.files_quota_used(:'org_d'::uuid), 2097152002::bigint, 'organization D: forty 50 MB files and two 1-byte reservations');
+select throws_like(format('select public.files_finalize(%L, %s)', :'file_q1', 50331648), 'FILE_QUOTA_EXCEEDED:%', 'files_finalize refuses bytes that push the organization past its quota, counting the other reservations');
+select is((select status || ':' || size_bytes from public.files where id = :'file_q1'::uuid), 'pending:1', 'the refused intent stays pending with its reservation, for the stale-intent sweep');
+select is((select public.files_finalize(:'file_q1'::uuid, 50331647) ->> 'status'), 'ready', 'an upload that fills the quota exactly is accepted');
+select throws_like(format('select public.files_finalize(%L, 2)', :'file_q2'), 'FILE_QUOTA_EXCEEDED:%', 'a full organization cannot finalize more than an intent reserved');
+select is((select public.files_finalize(:'file_q2'::uuid, 1) ->> 'status'), 'ready', 'the reservation itself still fits');
+select is(public.files_quota_used(:'org_d'::uuid), 2147483648::bigint, 'organization D is exactly at its quota');
+select tests.authenticate_as(:'customer'::uuid);
+select is((select public.files_finalize(:'file_cd'::uuid, 26214400) ->> 'status'), 'ready', 'user files count towards no organization quota, even a full one');
+select tests.clear_auth();
+select is((select count(*) from public.outbox_events where name = 'FileUploaded' and payload ->> 'fileId' = :'file_q1'), 1::bigint, 'the refused attempt appended no event, the accepted one did');
 
 -- ---------------------------------------------------------------------------
 -- With Supabase Storage present. Stand-in tables carry the columns these statements use; the policies

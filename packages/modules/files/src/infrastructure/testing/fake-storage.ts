@@ -1,13 +1,15 @@
-/** The subset of Supabase `StorageFileApi` the adapter calls, over an in-memory map. */
+import {
+  type StorageBucketLike,
+  type StorageErrorLike,
+  type StorageResultLike,
+  type StorageTransformLike,
+} from '../supabase-client';
+
+/** An object held by the fake: what `info()` reports about it. */
 export interface FakeObject {
   readonly size: number;
   readonly contentType: string;
   readonly etag: string;
-}
-
-export interface StorageError {
-  readonly message: string;
-  readonly statusCode?: string;
 }
 
 /**
@@ -15,10 +17,10 @@ export interface StorageError {
  * (it test-inserts the object row with the caller's JWT). A guard stands in for that policy: return an
  * error to refuse the signature, as storage does for a user-scoped client the policy rejects.
  */
-export type SignUploadGuard = (bucket: string, path: string) => StorageError | null;
+export type SignUploadGuard = (bucket: string, path: string) => StorageErrorLike | null;
 
 interface TransformOptions {
-  readonly transform?: Record<string, unknown>;
+  readonly transform?: StorageTransformLike;
 }
 
 function transformQuery(options: TransformOptions | undefined): string {
@@ -27,13 +29,16 @@ function transformQuery(options: TransformOptions | undefined): string {
     .join('&');
 }
 
-export class FakeStorageBucket {
+/** The subset of Supabase `StorageFileApi` the adapter calls, over the fake's in-memory map. */
+export class FakeStorageBucket implements StorageBucketLike {
   constructor(
     private readonly bucket: string,
     private readonly store: FakeStorage,
   ) {}
 
-  createSignedUploadUrl(path: string) {
+  createSignedUploadUrl(
+    path: string,
+  ): Promise<StorageResultLike<{ signedUrl: string; token: string; path: string }>> {
     const refused = this.store.signUploadGuard?.(this.bucket, path) ?? null;
     if (refused !== null) return Promise.resolve({ data: null, error: refused });
     const token = `tok-${++this.store.sequence}`;
@@ -47,7 +52,9 @@ export class FakeStorageBucket {
     });
   }
 
-  info(path: string) {
+  info(
+    path: string,
+  ): Promise<StorageResultLike<{ size: number; contentType: string; etag: string }>> {
     const object = this.store.objects.get(`${this.bucket}/${path}`);
     if (object === undefined) return Promise.resolve({ data: null, error: this.notFound() });
     return Promise.resolve({
@@ -56,7 +63,11 @@ export class FakeStorageBucket {
     });
   }
 
-  createSignedUrl(path: string, expiresIn: number, options?: TransformOptions) {
+  createSignedUrl(
+    path: string,
+    expiresIn: number,
+    options?: TransformOptions,
+  ): Promise<StorageResultLike<{ signedUrl: string }>> {
     if (!this.store.objects.has(`${this.bucket}/${path}`)) {
       return Promise.resolve({ data: null, error: this.notFound() });
     }
@@ -69,7 +80,7 @@ export class FakeStorageBucket {
     return Promise.resolve({ data: { signedUrl }, error: null });
   }
 
-  getPublicUrl(path: string, options?: TransformOptions) {
+  getPublicUrl(path: string, options?: TransformOptions): { data: { publicUrl: string } } {
     const query = transformQuery(options);
     const route = query.length === 0 ? 'object' : 'render/image';
     const suffix = query.length === 0 ? '' : `?${query}`;
@@ -78,33 +89,53 @@ export class FakeStorageBucket {
     };
   }
 
-  remove(paths: string[]) {
+  remove(paths: string[]): Promise<{ data: string[]; error: null }> {
     for (const path of paths) this.store.objects.delete(`${this.bucket}/${path}`);
-    return Promise.resolve({ data: [], error: null });
+    return Promise.resolve({ data: paths, error: null });
   }
 
-  copy(fromPath: string, toPath: string, options?: { destinationBucket?: string }) {
+  copy(
+    fromPath: string,
+    toPath: string,
+    options?: { destinationBucket?: string },
+  ): Promise<StorageResultLike<{ path: string }>> {
     const object = this.store.objects.get(`${this.bucket}/${fromPath}`);
     if (object === undefined) return Promise.resolve({ data: null, error: this.notFound() });
     this.store.objects.set(`${options?.destinationBucket ?? this.bucket}/${toPath}`, object);
     return Promise.resolve({ data: { path: toPath }, error: null });
   }
 
-  private notFound(): StorageError {
+  private notFound(): StorageErrorLike {
     return { message: 'Object not found', statusCode: '404' };
   }
 }
 
+/** Supabase Storage in memory: objects keyed by `bucket/path`, plus failure-injection hooks. */
 export class FakeStorage {
   readonly objects = new Map<string, FakeObject>();
   sequence = 0;
   /** Unset: the service role, which no storage policy constrains. */
   signUploadGuard: SignUploadGuard | undefined = undefined;
+  /** Replaces individual calls of every bucket (sparse or failing responses); unset calls stay real. */
+  overrides: Partial<StorageBucketLike> | undefined = undefined;
 
   constructor(readonly url = 'https://fake.supabase.co/storage/v1') {}
 
-  from(bucket: string): FakeStorageBucket {
-    return new FakeStorageBucket(bucket, this);
+  from(bucket: string): StorageBucketLike {
+    const base = new FakeStorageBucket(bucket, this);
+    const o = this.overrides;
+    if (o === undefined) return base;
+    return {
+      createSignedUploadUrl:
+        o.createSignedUploadUrl ?? ((path) => base.createSignedUploadUrl(path)),
+      info: o.info ?? ((path) => base.info(path)),
+      createSignedUrl:
+        o.createSignedUrl ??
+        ((path, expiresIn, options) => base.createSignedUrl(path, expiresIn, options)),
+      getPublicUrl: o.getPublicUrl ?? ((path, options) => base.getPublicUrl(path, options)),
+      remove: o.remove ?? ((paths) => base.remove(paths)),
+      copy: o.copy ?? ((fromPath, toPath, options) => base.copy(fromPath, toPath, options)),
+    };
   }
 
   /** Simulates a completed client upload. */

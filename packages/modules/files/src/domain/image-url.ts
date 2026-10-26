@@ -4,6 +4,7 @@ import { type ObjectRef } from './types';
 /** Where Supabase Storage serves objects relative to the project URL. */
 export const STORAGE_API_PREFIX = '/storage/v1';
 
+/** Options of `ImageUrlBuilder`. */
 export interface ImageUrlBuilderOptions {
   /** `https://<ref>.supabase.co` (no trailing slash). */
   readonly projectUrl: string;
@@ -11,6 +12,7 @@ export interface ImageUrlBuilderOptions {
   readonly defaultQuality?: number;
 }
 
+/** What `next/image` passes to a custom loader. */
 export interface LoaderArgs {
   readonly width: number;
   readonly quality?: number | undefined;

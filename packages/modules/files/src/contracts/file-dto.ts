@@ -30,8 +30,10 @@ export const FileDtoSchema = z.object({
   updatedAt: z.iso.datetime(),
   deletedAt: z.iso.datetime().nullable(),
 });
+/** A file row as other modules and the UI see it. */
 export type FileDto = z.infer<typeof FileDtoSchema>;
 
+/** `GetFileUrl` result: a public URL (no expiry) or a signed, expiring one. */
 export const FileUrlDtoSchema = z.object({
   fileId: z.uuid(),
   url: z.url(),
@@ -39,8 +41,10 @@ export const FileUrlDtoSchema = z.object({
   /** `null` for public URLs, which never expire. */
   expiresAt: z.iso.datetime().nullable(),
 });
+/** Output of `GetFileUrlUseCase`. */
 export type FileUrlDto = z.infer<typeof FileUrlDtoSchema>;
 
+/** Quota headroom of the organization the session is bound to. */
 export const StorageUsageDtoSchema = z.object({
   organizationId: z.uuid(),
   usedBytes: z.number().int().nonnegative(),
@@ -48,4 +52,5 @@ export const StorageUsageDtoSchema = z.object({
   limitBytes: z.number().int().nonnegative().nullable(),
   remainingBytes: z.number().int().nonnegative().nullable(),
 });
+/** Output of `GetStorageUsageQuery`. */
 export type StorageUsageDto = z.infer<typeof StorageUsageDtoSchema>;

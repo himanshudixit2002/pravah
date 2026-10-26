@@ -1,7 +1,8 @@
 -- =============================================================================
--- files: file rows (upload intents -> ready -> deleted), storage buckets and object policies,
--- tenant RLS, files_finalize (atomic status flip + FileUploaded), files_quota_used and the public
--- lookup files_public_ref. See docs/modules/files.md, ADR-0120 and ADR-0121.
+-- files: file rows (upload intents -> ready -> deleted), storage buckets and object policies, tenant
+-- RLS, the write guard, files_finalize (storage check, organization quota, status flip and FileUploaded
+-- in one transaction), files_quota_used and the public lookup files_public_ref.
+-- See docs/modules/files.md, ADR-0120 and ADR-0121.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -23,6 +24,19 @@ language sql immutable as $$
 $$;
 revoke all on function app.files_max_bytes(text) from public, anon;
 grant execute on function app.files_max_bytes(text) to authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
+-- Organization storage quota in bytes (null would mean unlimited). Every plan gets the default until
+-- billing-plans exposes a storage limit; DEFAULT_STORAGE_QUOTA_BYTES in TypeScript is the same number.
+-- files_finalize enforces it, so a client that skips the application cannot store past it.
+-- TODO(later-storage-quota-entitlement): read the organization's plan limit here and in StorageQuotaPolicy.
+-- -----------------------------------------------------------------------------
+create or replace function app.files_quota_limit(p_org uuid) returns bigint
+language sql stable as $$
+  select 2147483648::bigint
+$$;
+revoke all on function app.files_quota_limit(uuid) from public, anon, authenticated;
+grant execute on function app.files_quota_limit(uuid) to service_role;
 
 -- -----------------------------------------------------------------------------
 -- Table
@@ -76,7 +90,8 @@ create index files_organization_owner_idx on public.files (organization_id, owne
 -- explain: the owner branch of files_select_members (owner_user_id = auth.uid()) and the cascade
 -- from auth.users; organization files (the bulk of the table) are left out.
 create index files_owner_user_id_idx on public.files (owner_user_id) where owner_user_id is not null;
--- explain: files_quota_used sums live organization-owned rows only; the partial index covers exactly those.
+-- explain: files_quota_used and the quota check in files_finalize sum live organization-owned rows
+-- only; the partial index covers exactly those.
 create index files_quota_idx on public.files (organization_id) include (size_bytes)
   where owner_user_id is null and deleted_at is null and status in ('pending', 'ready');
 -- explain: the purge job lists soft-deleted rows older than the grace period, oldest first.
@@ -87,24 +102,55 @@ create index files_pending_idx on public.files (created_at) where status = 'pend
 select app.add_standard_triggers('public.files');
 
 -- -----------------------------------------------------------------------------
--- Write guard. A file's identity, location and type never change after insert (the application never
--- changes them): re-addressing a claim to another organization, moving a row onto another tenant's
--- path or turning a private file public would each bypass the checks made at insert time. The writer
--- is stamped from the JWT, so a client cannot record someone else as creator or last editor; the
--- foundation triggers only fill these columns when a write leaves them null. Workers (no JWT) keep
--- what they send.
+-- Write guard (before insert or update, every writer).
+-- 1. A file's identity, location and type never change after insert (the application never changes
+--    them): re-addressing a claim to another organization, moving a row onto another tenant's path or
+--    turning a private file public would each bypass the checks made at insert time.
+-- 2. Status follows the state machine for everyone: pending -> ready, pending|ready -> deleted. Deleted
+--    is terminal; the purge job hard-deletes.
+-- 3. Direct API writes (PostgREST as anon or authenticated; security definer functions such as
+--    files_finalize run as their owner instead) may only create pending intents, attach the file
+--    (owner_type, owner_id) and soft-delete it. Only files_finalize confirms an upload and records its
+--    size, dimensions and checksum, after checking storage and the quota; otherwise a writer could mark
+--    bytes nobody verified as ready, or shrink size_bytes to slip under the quota.
+-- 4. The writer is stamped from the JWT, so a client cannot record someone else as creator or last
+--    editor; the foundation triggers only fill these columns when a write leaves them null. Workers
+--    (no JWT) keep what they send.
 -- -----------------------------------------------------------------------------
 create or replace function app.files_before_write() returns trigger
 language plpgsql as $$
+declare
+  v_api boolean := current_user in ('anon', 'authenticated');
 begin
-  if tg_op = 'UPDATE'
-     and (new.id, new.organization_id, new.owner_user_id, new.bucket, new.path, new.content_type,
-          new.visibility, new.purpose, new.created_at, new.created_by)
-         is distinct from
-         (old.id, old.organization_id, old.owner_user_id, old.bucket, old.path, old.content_type,
-          old.visibility, old.purpose, old.created_at, old.created_by) then
-    raise exception 'VALIDATION_FAILED: a file''s owner, location, type and purpose cannot change'
-      using errcode = '23514';
+  if tg_op = 'INSERT' then
+    if v_api and (new.status <> 'pending' or new.deleted_at is not null or new.width is not null
+                  or new.height is not null or new.checksum is not null) then
+      raise exception 'VALIDATION_FAILED: a file starts as a pending upload intent; files_finalize confirms it'
+        using errcode = '23514';
+    end if;
+  else
+    if (new.id, new.organization_id, new.owner_user_id, new.bucket, new.path, new.content_type,
+        new.visibility, new.purpose, new.created_at, new.created_by)
+       is distinct from
+       (old.id, old.organization_id, old.owner_user_id, old.bucket, old.path, old.content_type,
+        old.visibility, old.purpose, old.created_at, old.created_by) then
+      raise exception 'VALIDATION_FAILED: a file''s owner, location, type and purpose cannot change'
+        using errcode = '23514';
+    end if;
+    if new.status is distinct from old.status
+       and not ((old.status = 'pending' and new.status in ('ready', 'deleted'))
+                or (old.status = 'ready' and new.status = 'deleted')) then
+      raise exception 'INVALID_STATE_TRANSITION: % -> %', old.status, new.status using errcode = '23514';
+    end if;
+    if v_api and new.status = 'ready' and old.status <> 'ready' then
+      raise exception 'INVALID_STATE_TRANSITION: % -> ready (only files_finalize confirms an upload)', old.status
+        using errcode = '23514';
+    end if;
+    if v_api and (new.size_bytes, new.width, new.height, new.checksum, new.file_name)
+                 is distinct from (old.size_bytes, old.width, old.height, old.checksum, old.file_name) then
+      raise exception 'VALIDATION_FAILED: only files_finalize records an upload''s size, dimensions and checksum'
+        using errcode = '23514';
+    end if;
   end if;
   if auth.uid() is not null then
     if tg_op = 'INSERT' then
@@ -133,13 +179,14 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- A storage object may be written only while a pending intent row names its bucket and path and the
--- caller may write that row. Ties every byte in a bucket to a validated intent.
+-- caller may write that row (platform admins may write any). Ties every byte in a bucket to a
+-- validated intent.
 create or replace function app.files_object_writable(p_bucket text, p_path text) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (
     select 1 from public.files f
     where f.bucket = p_bucket and f.path = p_path and f.status = 'pending' and f.deleted_at is null
-      and app.files_writable(f.organization_id, f.owner_user_id)
+      and (app.files_writable(f.organization_id, f.owner_user_id) or app.is_platform_admin())
   )
 $$;
 -- Insert predicate: the write predicate plus one rule for user files addressed to a business (claim
@@ -162,11 +209,13 @@ grant execute on function app.files_writable(uuid, uuid), app.files_object_writa
 -- Row Level Security (brief: org members read org files; owner reads own; file.upload inserts;
 -- platform admin all). Rows are never readable anonymously or across tenants, whatever the visibility:
 -- public *bytes* are served by the public bucket, and anyone holding a file id can locate them through
--- files_public_ref, which returns public fields only. anon keeps the foundation default of no table
--- privileges on files.
+-- files_public_ref, which returns public fields only (ADR-0121).
+-- Supabase's default privileges grant anon every privilege on new public tables; anon reads no row of
+-- files, so it keeps none (an error rather than an empty result, in every environment).
 -- No delete policy: rows are soft-deleted through update; the purge worker (service role) hard-deletes.
 -- -----------------------------------------------------------------------------
 alter table public.files enable row level security;
+revoke all on table public.files from anon;
 
 create policy files_select_members on public.files for select to authenticated
   using (
@@ -247,9 +296,9 @@ select app.files_install_storage();
 -- Called with the user's JWT (RPC) or by a worker as the service role (auth.uid() is null then).
 -- Where Supabase Storage exists the stored object is the authority on size and type, so a direct RPC
 -- caller can neither finalize bytes that never arrived nor under-report what it uploaded.
--- The organization quota is re-checked against that size in FinalizeUpload, not here: the plan limit
--- lives in the application (StorageQuotaPolicy) until billing-plans exposes a storage limit key.
--- TODO(later-storage-quota-entitlement): compare against the entitlement here as well.
+-- The organization quota (app.files_quota_limit) is checked against that size here, with one finalize
+-- per organization at a time: FinalizeUpload checks it first with the application's StorageQuotaPolicy,
+-- but only this check holds for direct RPC callers and for two uploads that each fit alone.
 -- -----------------------------------------------------------------------------
 create or replace function public.files_finalize(
   p_file_id uuid,
@@ -266,6 +315,8 @@ declare
   v_object jsonb;
   v_stored_type text;
   v_max bigint;
+  v_limit bigint;
+  v_used bigint;
 begin
   if v_actor is null and coalesce(auth.role(), '') = 'anon' then
     raise exception 'UNAUTHENTICATED: sign in to continue' using errcode = '28000';
@@ -305,6 +356,19 @@ begin
   v_max := app.files_max_bytes(v_file.content_type);
   if v_size > v_max then
     raise exception 'FILE_TOO_LARGE: % bytes exceeds % for %', v_size, v_max, v_file.content_type;
+  end if;
+  -- User files (avatars, claim uploads) count towards no organization quota.
+  if v_file.owner_user_id is null and v_file.organization_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended('files_quota:' || v_file.organization_id::text, 0));
+    v_limit := app.files_quota_limit(v_file.organization_id);
+    -- Every other live file of the organization; this intent's own reservation is replaced by v_size.
+    select coalesce(sum(f.size_bytes), 0) into v_used
+    from public.files f
+    where f.organization_id = v_file.organization_id and f.owner_user_id is null and f.deleted_at is null
+      and f.status in ('pending', 'ready') and f.id <> v_file.id;
+    if v_limit is not null and v_used + v_size > v_limit then
+      raise exception 'FILE_QUOTA_EXCEEDED: % bytes used, % incoming, limit %', v_used, v_size, v_limit;
+    end if;
   end if;
   update public.files
   set status = 'ready',

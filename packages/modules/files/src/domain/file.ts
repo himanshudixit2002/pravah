@@ -24,6 +24,7 @@ import {
 } from './types';
 import { kindOf, type UploadSpec } from './upload-policy';
 
+/** Persisted state of a file row (`public.files`), as `StoredFile.snapshot()` returns it. */
 export interface StoredFileProps {
   readonly id: FileId;
   readonly organizationId: OrganizationId | null;
@@ -51,6 +52,7 @@ export interface StoredFileProps {
   readonly deletedAt: Date | null;
 }
 
+/** Inputs of `StoredFile.create`: a validated spec, the storage path and who owns the intent. */
 export interface CreateFileInput {
   readonly id: FileId;
   readonly spec: UploadSpec;
@@ -64,11 +66,13 @@ export interface CreateFileInput {
   readonly now: Date;
 }
 
+/** The entity a file is attached to, for example `('product', productId)`. */
 export interface OwnerRef {
   readonly ownerType: string;
   readonly ownerId: string;
 }
 
+/** What storage (or, when storage reports nothing, the client) says about the uploaded bytes. */
 export interface FinalizeInput {
   readonly sizeBytes: number;
   readonly width?: number | null | undefined;
@@ -76,6 +80,7 @@ export interface FinalizeInput {
   readonly checksum?: string | null | undefined;
 }
 
+/** Envelope data for the `FileUploaded` event that `finalize` raises. */
 export interface FinalizeMeta {
   readonly eventId: string;
   readonly occurredAt: Date;

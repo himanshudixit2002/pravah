@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   CommonErrors,
   err,
@@ -20,26 +19,38 @@ import {
   parseRawFileRows,
   rowToFile,
 } from './rows';
+import { asDbClientLike, type FilesDbClient, type FilesDbClientLike } from './supabase-client';
 import { mapSupabaseError, type PostgrestResult } from './supabase-errors';
 import { type StoredFile } from '../domain/file';
 import { type FileRepository, type OwnerFilesQuery, type PublicFileRef } from '../domain/ports';
 import { type FileId } from '../domain/types';
 
+/** The table the repository reads and writes. */
 export const FILES_TABLE = 'files';
+/**
+ * `public.files_finalize`: storage check, quota, status flip and `FileUploaded` in one transaction.
+ */
 export const RPC_FILES_FINALIZE = 'files_finalize';
+/** `public.files_quota_used`: bytes of live organization-owned files. */
 export const RPC_FILES_QUOTA_USED = 'files_quota_used';
+/** `public.files_public_ref`: public fields of a public, ready file, for any caller. */
 export const RPC_FILES_PUBLIC_REF = 'files_public_ref';
 
 const QuotaSchema = z.coerce.number().int().nonnegative();
 
 /**
- * `FileRepository` over PostgREST. Construct it with the caller's client (user JWT) so Row Level
- * Security applies to every row read and write and `files_finalize` checks the caller; only workers
- * (the purge job) pass the service-role client. Single-row writes go through the table; `finalize`
- * calls `files_finalize` so the status change and the `FileUploaded` outbox row commit together.
+ * `FileRepository` over PostgREST. Construct it with the caller's client (user JWT, or the anon key for
+ * visitors) so Row Level Security applies to every row read and write and `files_finalize` checks the
+ * caller; only workers (the purge job) pass the service-role client. Single-row writes go through the
+ * table; `finalize` calls `files_finalize` so the storage check, the quota check, the status change and
+ * the `FileUploaded` outbox row commit together.
  */
 export class SupabaseFileRepository implements FileRepository {
-  constructor(private readonly client: SupabaseClient) {}
+  private readonly client: FilesDbClientLike;
+
+  constructor(client: FilesDbClient) {
+    this.client = asDbClientLike(client);
+  }
 
   async insert(file: StoredFile): AsyncResult<void> {
     const res: PostgrestResult = await this.client.from(FILES_TABLE).insert(fileToInsertRow(file));

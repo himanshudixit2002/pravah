@@ -123,17 +123,8 @@ export { RequestUploadUseCase } from './application/request-upload';
 // Contracts
 export * from './contracts';
 
-// Infrastructure
-export {
-  fileRepositoryContract,
-  pendingFile,
-  type FileRepositoryFixture,
-  type PendingOptions,
-} from './infrastructure/__contracts__/file-repository.contract';
-export {
-  fileStorageContract,
-  type FileStorageFixture,
-} from './infrastructure/__contracts__/file-storage.contract';
+// Infrastructure. The Vitest contract suites in `infrastructure/__contracts__` are deliberately not
+// exported: importing this entry point must never load Vitest at runtime (wave-1 rule).
 export {
   createFilesModule,
   createInMemoryFiles,
@@ -169,6 +160,20 @@ export {
   type FileRow,
   type FileUpdateRow,
 } from './infrastructure/rows';
+export {
+  asDbClientLike,
+  asStorageClientLike,
+  type FilesDbClient,
+  type FilesDbClientLike,
+  type FilesFilterLike,
+  type FilesStorageClient,
+  type FilesStorageClientLike,
+  type FilesTableLike,
+  type StorageBucketLike,
+  type StorageErrorLike,
+  type StorageResultLike,
+  type StorageTransformLike,
+} from './infrastructure/supabase-client';
 export {
   mapStorageError,
   mapSupabaseError,

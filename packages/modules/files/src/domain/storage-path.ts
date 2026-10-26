@@ -1,6 +1,7 @@
 import { type OrganizationId, type UserId } from '@pravah/kernel';
 import { type FileId, type FilePurpose } from './types';
 
+/** Longest object key accepted (the `path` check). */
 export const STORAGE_PATH_MAX_LENGTH = 512;
 /** Folder name under which user-owned objects live; organization objects start with the organization id. */
 export const USER_PATH_PREFIX = 'users';

@@ -10,6 +10,7 @@ import {
 import { WELL_KNOWN, createTestHarness } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { createSupabaseFiles } from './factories';
+import { asDbClientLike, asStorageClientLike } from './supabase-client';
 import { SupabaseFileRepository } from './supabase-file-repository';
 import { SupabaseFileStorage } from './supabase-file-storage';
 import { registerFilesRpcs } from './testing/fake-files-rpcs';
@@ -180,7 +181,7 @@ describe('createSupabaseFiles', () => {
     expect(!privateFile.ok && privateFile.error.code).toBe('UNAUTHENTICATED');
   });
 
-  it('accepts real supabase-js clients for both sides', () => {
+  it('accepts real supabase-js clients for both sides, exposing every member the adapters call', () => {
     const options = { auth: { persistSession: false, autoRefreshToken: false } };
     const storageClient = createClient('http://127.0.0.1:54321', 'service-role-key', options);
     const dbClient = createClient('http://127.0.0.1:54321', 'anon-key', options);
@@ -191,10 +192,37 @@ describe('createSupabaseFiles', () => {
     });
     expect(module.deps.storage).toBeInstanceOf(SupabaseFileStorage);
     expect(module.deps.repository).toBeInstanceOf(SupabaseFileRepository);
-    expect(typeof storageClient.storage.from('private-docs').createSignedUploadUrl).toBe(
-      'function',
-    );
-    expect(typeof dbClient.rpc('files_public_ref', { p_file_id: 'x' }).then).toBe('function');
+
+    // The narrowing in `asStorageClientLike` holds: a real bucket has every call the adapter makes.
+    const bucket = asStorageClientLike(storageClient).storage.from('private-docs');
+    for (const member of [
+      'createSignedUploadUrl',
+      'info',
+      'createSignedUrl',
+      'getPublicUrl',
+      'remove',
+      'copy',
+    ] as const) {
+      expect(typeof bucket[member]).toBe('function');
+    }
+    // ...and `asDbClientLike`: the chains the repository builds exist (nothing is sent until awaited).
+    const db = asDbClientLike(dbClient);
+    const table = db.from('files');
+    for (const builder of [table.insert({}), table.update({}), table.delete(), table.select('*')]) {
+      expect(typeof builder.then).toBe('function');
+    }
+    const chain = table
+      .select('*')
+      .eq('organization_id', 'o')
+      .neq('status', 'deleted')
+      .lte('created_at', '2026-04-01T00:00:00Z')
+      .in('id', ['a'])
+      .or('id.lt.b')
+      .order('created_at', { ascending: false })
+      .limit(1);
+    expect(typeof chain.maybeSingle).toBe('function');
+    expect(typeof chain.then).toBe('function');
+    expect(typeof db.rpc('files_public_ref', { p_file_id: 'x' }).then).toBe('function');
     expect(
       module.deps.storage.getPublicUrl({ bucket: 'public-media', path: 'org/logo/a.png' }),
     ).toBe('http://127.0.0.1:54321/storage/v1/object/public/public-media/org/logo/a.png');

@@ -8,8 +8,10 @@ import {
   type StorageBucket,
 } from './types';
 
+/** 1024^2 bytes. */
 export const MEGABYTE = 1024 * 1024;
 
+/** Allowed content types and size cap of one kind. */
 export interface KindRule {
   readonly contentTypes: readonly string[];
   readonly maxBytes: number;
@@ -28,6 +30,7 @@ export const KIND_RULES: Readonly<Record<FileKind, KindRule>> = {
   },
 };
 
+/** Kinds a purpose accepts, its visibility (hence its bucket) and who owns its files. */
 export interface PurposeRule {
   readonly kinds: readonly FileKind[];
   readonly visibility: FileVisibility;
@@ -71,6 +74,7 @@ export const EXTENSIONS = {
   'text/csv': 'csv',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
 } as const satisfies Readonly<Record<string, string>>;
+/** A content type some kind allows (a key of `EXTENSIONS`). */
 export type AllowedContentType = keyof typeof EXTENSIONS;
 
 /** Whether a normalised content type is in the allow-list of any kind (see `normalizeContentType`). */
@@ -120,6 +124,7 @@ export interface UploadSpec {
   readonly ownership: FileOwnership;
 }
 
+/** What `validateUpload` checks: the purpose, the declared content type and size. */
 export interface ValidateUploadInput {
   readonly purpose: FilePurpose;
   readonly contentType: string;

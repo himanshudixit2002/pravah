@@ -8,7 +8,7 @@ export class DeleteFileUseCase {
   constructor(private readonly deps: FilesDeps) {}
 
   async execute(input: DeleteFileInput, ctx: ActorContext): AsyncResult<void> {
-    const loaded = await loadFile(this.deps.repository, asId(input.fileId));
+    const loaded = await loadFile(this.deps.repository, asId(input.fileId), ctx);
     if (!loaded.ok) return loaded;
     const file = loaded.value;
     const access = requireWriteAccess(ctx, file);

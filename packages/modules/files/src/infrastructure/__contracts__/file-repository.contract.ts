@@ -14,6 +14,7 @@ import { buildStoragePath } from '../../domain/storage-path';
 import { type FileId, type FilePurpose } from '../../domain/types';
 import { validateUpload } from '../../domain/upload-policy';
 
+/** What each `FileRepository` adapter under test provides. */
 export interface FileRepositoryFixture {
   readonly repository: FileRepository;
   /** Events the unit of work published, by name. */
@@ -38,6 +39,7 @@ function fileId(): FileId {
   return asId<'FileId'>(`10000000-0000-4000-8000-${counter.toString(16).padStart(12, '0')}`);
 }
 
+/** Options of `pendingFile`. */
 export interface PendingOptions {
   readonly purpose?: FilePurpose;
   readonly organizationId?: OrganizationId | null;
@@ -97,6 +99,7 @@ const meta = (n: number) => ({
   correlationId: 'corr',
 });
 
+/** What every `FileRepository` adapter must satisfy (run with `describeContract`). */
 export const fileRepositoryContract: ContractSuite<FileRepositoryFixture> = (factory) => {
   it('inserts a pending file and finds it by id', async () => {
     const { repository } = await factory();
@@ -201,6 +204,31 @@ export const fileRepositoryContract: ContractSuite<FileRepositoryFixture> = (fac
       });
     const ghost = await repository.save(pendingFile());
     expect(ghost.ok).toBe(false);
+  });
+
+  it('save never confirms an upload nor revives a deleted file', async () => {
+    const fixture = await factory();
+    const { repository } = fixture;
+    const file = pendingFile();
+    unwrapOrThrow(await repository.insert(file));
+    unwrapOrThrow(file.finalize({ sizeBytes: 10 }, meta(30)));
+    const confirmed = await repository.save(file);
+    expect(!confirmed.ok && confirmed.error.code).toBe('INVALID_STATE_TRANSITION');
+    expect(fixture.publishedEventNames()).toEqual([]);
+    const stored = unwrapOrThrow(await repository.findById(file.id));
+    if (stored === null) throw new Error('expected the file');
+    expect(stored.snapshot()).toMatchObject({ status: 'pending', version: 1 });
+    unwrapOrThrow(stored.markDeleted(new Date('2026-04-02T00:00:00.000Z')));
+    const deleted = unwrapOrThrow(await repository.save(stored));
+    const revived = StoredFile.rehydrate({
+      ...deleted.snapshot(),
+      status: 'pending',
+      deletedAt: null,
+    });
+    const refused = await repository.save(revived);
+    expect(!refused.ok && refused.error.code).toBe('INVALID_STATE_TRANSITION');
+    const after = unwrapOrThrow(await repository.findById(file.id));
+    expect(after?.status).toBe('deleted');
   });
 
   it('lists files for an owner newest first with keyset pagination and hides deleted ones', async () => {

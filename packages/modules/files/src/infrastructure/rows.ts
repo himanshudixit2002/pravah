@@ -32,6 +32,7 @@ export const FileRowSchema = z.object({
   updated_by: z.uuid().nullable(),
   deleted_at: Timestamp.nullable(),
 });
+/** A validated `public.files` row. */
 export type FileRow = z.infer<typeof FileRowSchema>;
 
 /** What `files_public_ref` returns for a public, ready file: public fields only. */

@@ -1,6 +1,7 @@
 import { CommonErrors, err, ok, type Result } from '@pravah/kernel';
 import { type FileStatus } from './types';
 
+/** Events that move a file between states. */
 export type FileTransitionEvent = 'finalize' | 'delete';
 
 /**

@@ -1,9 +1,9 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { type EventPublisher } from '@pravah/events';
 import { SequentialIdGenerator, systemClock, type Clock, type IdGenerator } from '@pravah/kernel';
 import { InMemoryFileRepository } from './in-memory-file-repository';
 import { InMemoryFileStorage, type InMemoryFileStorageOptions } from './in-memory-file-storage';
 import { NoopMetadataStripper } from './noop-metadata-stripper';
+import { type FilesDbClient, type FilesStorageClient } from './supabase-client';
 import { SupabaseFileRepository } from './supabase-file-repository';
 import { SupabaseFileStorage } from './supabase-file-storage';
 import { AttachFileUseCase } from '../application/attach-file';
@@ -39,6 +39,9 @@ export interface FilesModule {
   readonly deps: FilesDeps;
 }
 
+/**
+ * Inputs of `createFilesModule`: the two ports and an id generator; everything else has defaults.
+ */
 export interface FilesModuleDeps {
   readonly storage: FileStorage;
   readonly repository: FileRepository;
@@ -72,6 +75,7 @@ export function createFilesModule(input: FilesModuleDeps): FilesModule {
   };
 }
 
+/** Options of `createInMemoryFiles`. */
 export interface InMemoryFilesOptions {
   readonly clock?: Clock | undefined;
   readonly ids?: IdGenerator | undefined;
@@ -82,6 +86,7 @@ export interface InMemoryFilesOptions {
   readonly storageOptions?: InMemoryFileStorageOptions | undefined;
 }
 
+/** The in-memory module plus its adapters and clock, so tests can drive storage directly. */
 export interface InMemoryFiles extends FilesModule {
   readonly storage: InMemoryFileStorage;
   readonly repository: InMemoryFileRepository;
@@ -103,20 +108,22 @@ export function createInMemoryFiles(options: InMemoryFilesOptions = {}): InMemor
   return { ...module, storage, repository, clock };
 }
 
+/** Options of `createSupabaseFiles`: which client each adapter receives (ADR-0121). */
 export interface SupabaseFilesOptions {
   /**
-   * Service-role client, server-only, shared by every request. Signs upload and download URLs, reads
-   * object metadata and deletes bytes. It must be the service role: `private-docs` has no read policy,
-   * so a user-scoped client can neither sign its download URLs nor read its objects' metadata.
+   * Given to `SupabaseFileStorage`. A service-role client, server-only, shared by every request: it
+   * signs upload and download URLs, reads object metadata and deletes bytes. It must be the service
+   * role: `private-docs` has no read policy, so a user-scoped client can neither sign its download URLs
+   * nor read its objects' metadata. It never touches `files` rows.
    */
-  readonly storageClient: SupabaseClient;
+  readonly storageClient: FilesStorageClient;
   /**
-   * Client for `files` rows and the files RPCs. In request handlers this is the caller's session (user
-   * JWT, or the anon key for visitors), so Row Level Security and `files_finalize` check every row the
-   * use cases touch, as they check the permission first. Only workers (the purge job) pass the
-   * service-role client here.
+   * Given to `SupabaseFileRepository`, for `files` rows and the files RPCs. In request handlers this is
+   * the caller's session client (user JWT, or the anon key for visitors), so Row Level Security and
+   * `files_finalize` check every row the use cases touch after the use cases checked the permission.
+   * Only workers (the purge job, which hard-deletes rows) pass the service-role client here.
    */
-  readonly dbClient: SupabaseClient;
+  readonly dbClient: FilesDbClient;
   readonly ids: IdGenerator;
   readonly clock?: Clock | undefined;
   readonly quota?: StorageQuotaPolicy | undefined;
@@ -128,7 +135,7 @@ export interface SupabaseFilesOptions {
  * Production wiring. Bytes and rows deliberately use different clients (ADR-0121): storage needs the
  * service role, rows need the caller's identity. Request handlers build the module per request with the
  * shared service-role `storageClient` and that request's `dbClient`; workers pass the service-role
- * client as both.
+ * client as both. Both accept a real `SupabaseClient`.
  */
 export function createSupabaseFiles(options: SupabaseFilesOptions): FilesModule {
   const clock = options.clock ?? systemClock;

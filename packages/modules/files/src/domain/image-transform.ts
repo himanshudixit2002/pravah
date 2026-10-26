@@ -1,9 +1,12 @@
 import { err, ok, type Result } from '@pravah/kernel';
 import { FileErrors } from './errors';
 
+/** Resize modes Supabase image transformation supports. */
 export const RESIZE_MODES = ['cover', 'contain', 'fill'] as const;
+/** One of `RESIZE_MODES`. */
 export type ResizeMode = (typeof RESIZE_MODES)[number];
 
+/** Bounds Supabase applies to transforms: dimensions up to 5000 px, quality 20 to 100. */
 export const IMAGE_TRANSFORM_LIMITS = {
   maxDimension: 5000,
   minQuality: 20,

@@ -1,6 +1,7 @@
 import { type IdGenerator } from '@pravah/kernel';
 import { type FileRepository, type FileStorage, type StorageQuotaPolicy } from '../domain/ports';
 
+/** Tunables of the module; `DEFAULT_FILES_CONFIG` holds the defaults. */
 export interface FilesConfig {
   /** Signed download URL lifetime when the caller does not ask for one. */
   readonly defaultSignedUrlTtlSeconds: number;
@@ -15,6 +16,10 @@ export interface FilesConfig {
   readonly pendingIntentTtlSeconds: number;
 }
 
+/**
+ * Signed URLs last 15 minutes by default and 7 days at most; deleted bytes stay 7 days; intents are
+ * abandoned after 24 hours.
+ */
 export const DEFAULT_FILES_CONFIG: FilesConfig = {
   defaultSignedUrlTtlSeconds: 15 * 60,
   maxSignedUrlTtlSeconds: 7 * 24 * 60 * 60,

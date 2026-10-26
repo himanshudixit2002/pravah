@@ -1,5 +1,10 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { err, ok, type AsyncResult, type Clock } from '@pravah/kernel';
+import {
+  asStorageClientLike,
+  type FilesStorageClient,
+  type FilesStorageClientLike,
+  type StorageTransformLike,
+} from './supabase-client';
 import { mapStorageError } from './supabase-errors';
 import { FileErrors } from '../domain/errors';
 import { type ImageTransform } from '../domain/image-transform';
@@ -15,16 +20,8 @@ import { type ObjectRef, type StorageBucket } from '../domain/types';
 /** Supabase signs upload URLs for two hours; the API does not let callers choose. */
 export const SUPABASE_UPLOAD_URL_TTL_SECONDS = 2 * 60 * 60;
 
-interface SupabaseTransform {
-  width?: number;
-  height?: number;
-  resize?: 'cover' | 'contain' | 'fill';
-  quality?: number;
-  format?: 'origin';
-}
-
-function toSupabaseTransform(transform: ImageTransform): SupabaseTransform {
-  const out: SupabaseTransform = {};
+function toSupabaseTransform(transform: ImageTransform): StorageTransformLike {
+  const out: StorageTransformLike = {};
   if (transform.width !== undefined) out.width = transform.width;
   if (transform.height !== undefined) out.height = transform.height;
   if (transform.resize !== undefined) out.resize = transform.resize;
@@ -43,10 +40,14 @@ function toSupabaseTransform(transform: ImageTransform): SupabaseTransform {
  * storage actually holds.
  */
 export class SupabaseFileStorage implements FileStorage {
+  private readonly client: FilesStorageClientLike;
+
   constructor(
-    private readonly client: SupabaseClient,
+    client: FilesStorageClient,
     private readonly clock: Clock,
-  ) {}
+  ) {
+    this.client = asStorageClientLike(client);
+  }
 
   async createUploadUrl(
     bucket: StorageBucket,

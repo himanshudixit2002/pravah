@@ -19,6 +19,7 @@ const PRIVATE_REF: ObjectRef = {
   path: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/invoice_pdf/00000000-0000-4000-8000-000000000002.pdf',
 };
 
+/** What every `FileStorage` adapter must satisfy (run with `describeContract`). */
 export const fileStorageContract: ContractSuite<FileStorageFixture> = (factory) => {
   it('creates an upload target that names the bucket, path and limits', async () => {
     const { storage } = await factory();

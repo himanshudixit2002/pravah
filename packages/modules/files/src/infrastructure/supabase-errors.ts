@@ -17,7 +17,10 @@ export interface PostgrestResult {
   readonly error: SupabaseErrorLike | null;
 }
 
-/** SQL functions `raise exception 'CODE: message'`; the code picks the domain error. */
+/**
+ * SQL functions and the write trigger `raise exception 'CODE: message'`; the code picks the domain
+ * error. Every code the files migration raises is listed, so none degrades to `Unexpected`.
+ */
 const KNOWN_CODES: Readonly<Record<string, ErrorFactory<string>>> = {
   FORBIDDEN: CommonErrors.Forbidden,
   UNAUTHENTICATED: CommonErrors.Unauthenticated,
@@ -28,6 +31,9 @@ const KNOWN_CODES: Readonly<Record<string, ErrorFactory<string>>> = {
   FILE_TOO_LARGE: FileErrors.TooLarge,
   FILE_UNSUPPORTED_CONTENT_TYPE: FileErrors.UnsupportedContentType,
   FILE_INVALID_OWNER: FileErrors.InvalidOwner,
+  FILE_OBJECT_MISSING: FileErrors.ObjectMissing,
+  FILE_CONTENT_TYPE_MISMATCH: FileErrors.ContentTypeMismatch,
+  FILE_QUOTA_EXCEEDED: FileErrors.QuotaExceeded,
 };
 
 /** Postgres SQLSTATE and PostgREST codes that have an obvious domain meaning. */

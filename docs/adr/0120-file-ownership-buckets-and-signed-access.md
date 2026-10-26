@@ -1,6 +1,6 @@
 # ADR-0120: Files have an owner, two buckets and signed private access
 
-Status: Accepted · Date: 2026-10-21 · Area: files (consumed by catalog, identity, organizations, rewards, sales, purchasing, engagement, marketplace, platform-admin)
+Status: Accepted, decision 3 amended by ADR-0121 (2026-10-26) · Date: 2026-10-21 · Area: files (consumed by catalog, identity, organizations, rewards, sales, purchasing, engagement, marketplace, platform-admin)
 
 ## Context
 
@@ -18,8 +18,9 @@ a file from its own rows and how deletion works, without re-implementing storage
 2. **Purpose decides everything.** Allowed types, size cap, bucket and ownership are a function of the
    `purpose` (`PURPOSE_RULES`), re-checked by table constraints. New purposes are added to the enum,
    the rules table and the check constraint together.
-3. **Two buckets.** `public-media` (logos, product and prize images, avatars) serves bytes to anyone and
-   its rows are readable by anonymous users once `ready`, so storefronts can build URLs. `private-docs`
+3. **Two buckets.** `public-media` (logos, product and prize images, avatars) serves bytes to anyone.
+   *Amended by ADR-0121:* its rows are not readable anonymously or across tenants; storefronts locate the
+   bytes of a public, ready file through the column-limited lookup `files_public_ref`. `private-docs`
    has no read policy: bytes are reachable only through signed, expiring URLs minted server-side
    (`GetFileUrl`, service-role client), after the use case checked the caller may read the row.
 4. **Uploads are intents.** A storage object may be written only while a `pending` row names its path
@@ -33,7 +34,8 @@ a file from its own rows and how deletion works, without re-implementing storage
 
 - Per-module buckets and policies: more surface to test for isolation, duplicated allow-lists; rejected.
 - Rows readable only by members, public URLs computed from stored paths in each module: leaks the path
-  convention into every module; rejected.
+  convention into every module; rejected. (ADR-0121 keeps rows members-only but serves the path through
+  `files_public_ref`, so the convention still stays inside this module.)
 - A `file.delete` permission: the foundation's system roles were computed at migration time and would
   not include it; `file.upload` already expresses "manages files"; rejected for now.
 

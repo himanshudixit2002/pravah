@@ -11,7 +11,9 @@ import {
 import { isValidStoragePath } from '../domain/storage-path';
 import { type ObjectRef, type StorageBucket } from '../domain/types';
 
+/** Base of the URLs the in-memory storage hands out. */
 export const IN_MEMORY_BASE_URL = 'https://files.local';
+/** Lifetime of in-memory signed upload URLs (two hours, as Supabase). */
 export const IN_MEMORY_UPLOAD_URL_TTL_SECONDS = 2 * 60 * 60;
 
 /** An object held by the fake, including the bytes when the test supplied them. */
@@ -41,6 +43,7 @@ interface Signature {
   readonly expiresAt: Date;
 }
 
+/** Options of `InMemoryFileStorage`. */
 export interface InMemoryFileStorageOptions {
   readonly baseUrl?: string;
   readonly uploadUrlTtlSeconds?: number;

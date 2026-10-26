@@ -10,7 +10,7 @@ export class GetFileQuery {
   constructor(private readonly deps: FilesDeps) {}
 
   async execute(input: GetFileInput, ctx: ActorContext): AsyncResult<FileDto> {
-    const loaded = await loadFile(this.deps.repository, asId(input.fileId));
+    const loaded = await loadFile(this.deps.repository, asId(input.fileId), ctx);
     if (!loaded.ok) return loaded;
     const access = requireReadAccess(ctx, loaded.value);
     if (!access.ok) return access;

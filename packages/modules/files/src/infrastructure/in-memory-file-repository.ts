@@ -107,6 +107,16 @@ export class InMemoryFileRepository implements FileRepository {
         ),
       );
     }
+    // As the write trigger rules for client writes: save attaches and soft-deletes; only `finalize`
+    // confirms an upload, and a deleted file stays deleted.
+    if (
+      existing.status !== props.status &&
+      (props.status !== 'deleted' || existing.status === 'deleted')
+    ) {
+      return Promise.resolve(
+        err(CommonErrors.InvalidStateTransition({ from: existing.status, to: props.status })),
+      );
+    }
     const stored: StoredFileProps = { ...props, version: existing.version + 1 };
     this.rows.set(props.id, stored);
     return Promise.resolve(ok(StoredFile.rehydrate(stored)));

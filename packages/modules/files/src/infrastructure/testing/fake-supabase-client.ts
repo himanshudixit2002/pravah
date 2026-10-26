@@ -1,7 +1,7 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { type Clock } from '@pravah/kernel';
 import { FakeQuery, FakeTable, type Row, type RpcHandler } from './fake-postgrest';
 import { FakeStorage } from './fake-storage';
+import { type FilesDbClientLike, type FilesStorageClientLike } from '../supabase-client';
 import { type PostgrestResult, type SupabaseErrorLike } from '../supabase-errors';
 
 export { FakeTable, type FakeTableOptions, type Row, type RpcHandler } from './fake-postgrest';
@@ -10,11 +10,19 @@ export {
   FakeStorageBucket,
   type FakeObject,
   type SignUploadGuard,
-  type StorageError,
 } from './fake-storage';
 
+/**
+ * Structural stand-in for a supabase-js client: the rows half (`from`, `rpc`) and the storage half. It
+ * implements the adapters' narrow client interfaces directly, so it is passed without any cast; a call
+ * outside that slice fails loudly in the test rather than silently.
+ */
+export interface FakeSupabaseClient extends FilesDbClientLike, FilesStorageClientLike {
+  readonly storage: FakeStorage;
+}
+
 export interface FakeSupabase {
-  readonly client: SupabaseClient;
+  readonly client: FakeSupabaseClient;
   readonly tables: Map<string, FakeTable>;
   readonly storage: FakeStorage;
   readonly rpcs: Map<string, RpcHandler>;
@@ -33,7 +41,43 @@ export const FILES_TABLE_DEFAULTS: Row = {
   deleted_at: null,
 };
 
-/** A `files` table with the unique constraints and defaults of the migration. */
+/** Columns a client's update may never change (identity, location, type and content facts). */
+const API_FIXED_COLUMNS = [
+  'id',
+  'organization_id',
+  'owner_user_id',
+  'bucket',
+  'path',
+  'content_type',
+  'visibility',
+  'purpose',
+  'created_at',
+  'created_by',
+  'size_bytes',
+  'width',
+  'height',
+  'checksum',
+  'file_name',
+] as const;
+
+/**
+ * The client-facing half of `app.files_before_write`: an update through the API may attach the file and
+ * soft-delete it, nothing else. Confirming an upload is `files_finalize`'s job (its stand-in writes
+ * around this guard, as the security definer function does).
+ */
+export function filesApiWriteGuard(before: Row, after: Row): SupabaseErrorLike | null {
+  if (API_FIXED_COLUMNS.some((column) => before[column] !== after[column])) {
+    return { message: 'VALIDATION_FAILED: only owner and status may change', code: '23514' };
+  }
+  const from = String(before.status);
+  const to = String(after.status);
+  if (from !== to && (to !== 'deleted' || from === 'deleted')) {
+    return { message: `INVALID_STATE_TRANSITION: ${from} -> ${to}`, code: '23514' };
+  }
+  return null;
+}
+
+/** A `files` table with the unique constraints, defaults and write guard of the migration. */
 export function createFakeFilesTable(
   clock: Clock,
   check?: (row: Row) => SupabaseErrorLike | null,
@@ -41,19 +85,17 @@ export function createFakeFilesTable(
   return new FakeTable(clock, {
     unique: ['id', 'path'],
     defaults: FILES_TABLE_DEFAULTS,
+    guardUpdate: filesApiWriteGuard,
     ...(check === undefined ? {} : { check }),
   });
 }
 
-/**
- * Builds a structural stand-in and casts it once; the adapters only ever call the members implemented
- * here, and a call outside that slice fails loudly in the test rather than silently.
- */
+/** A fake client over the given tables, with an empty storage and no RPCs registered. */
 export function createFakeSupabase(tables: Record<string, FakeTable>): FakeSupabase {
   const tableMap = new Map(Object.entries(tables));
   const storage = new FakeStorage();
   const rpcs = new Map<string, RpcHandler>();
-  const client = {
+  const client: FakeSupabaseClient = {
     from(table: string): FakeQuery {
       const found = tableMap.get(table);
       if (found === undefined) throw new Error(`fake table missing: ${table}`);
@@ -69,7 +111,7 @@ export function createFakeSupabase(tables: Record<string, FakeTable>): FakeSupab
     },
     storage,
   };
-  return { client: client as unknown as SupabaseClient, tables: tableMap, storage, rpcs };
+  return { client, tables: tableMap, storage, rpcs };
 }
 
 /** A query that accepts any chain and resolves to the given error, for adapter error-path tests. */
@@ -133,11 +175,10 @@ export class FailingQuery implements PromiseLike<PostgrestResult> {
 }
 
 /** Every table query and RPC fails with `error`. */
-export function createFailingSupabase(error: SupabaseErrorLike): SupabaseClient {
-  const client = {
+export function createFailingSupabase(error: SupabaseErrorLike): FakeSupabaseClient {
+  return {
     from: () => new FailingQuery(error),
     rpc: () => Promise.resolve({ data: null, error }),
     storage: new FakeStorage(),
   };
-  return client as unknown as SupabaseClient;
 }

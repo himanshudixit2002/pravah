@@ -1,12 +1,4 @@
-import {
-  asId,
-  CommonErrors,
-  err,
-  ok,
-  type ActorContext,
-  type AsyncResult,
-  type Result,
-} from '@pravah/kernel';
+import { asId, err, ok, type ActorContext, type AsyncResult, type Result } from '@pravah/kernel';
 import { loadFile, requireReadAccess } from './access';
 import { type FilesDeps } from './deps';
 import { type GetFileUrlInput } from '../contracts/commands';
@@ -43,9 +35,8 @@ export class GetFileUrlUseCase {
       );
     }
 
-    // Anonymous callers can only ever have public files; there is no row they may read.
-    if (ctx.actorId === null) return err(CommonErrors.Unauthenticated());
-    const loaded = await loadFile(this.deps.repository, fileId);
+    // Anonymous callers can only ever have public files: `loadFile` refuses them before any row read.
+    const loaded = await loadFile(this.deps.repository, fileId, ctx);
     if (!loaded.ok) return loaded;
     const file = loaded.value;
     const access = requireReadAccess(ctx, file);

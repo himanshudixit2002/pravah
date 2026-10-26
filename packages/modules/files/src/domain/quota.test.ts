@@ -1,3 +1,4 @@
+import { asId } from '@pravah/kernel';
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import {
@@ -10,6 +11,8 @@ import {
 describe('storage quota', () => {
   it('defaults to 2 GB and honours the hook', async () => {
     expect(DEFAULT_STORAGE_QUOTA_BYTES).toBe(2 * GIGABYTE);
+    // app.files_quota_limit in the migration enforces the same number at finalize (pgTAP checks it).
+    expect(DEFAULT_STORAGE_QUOTA_BYTES).toBe(2_147_483_648);
     expect(await createStorageQuotaPolicy().limitBytes(WELL_KNOWN.organizationA)).toBe(
       2 * GIGABYTE,
     );
@@ -29,9 +32,8 @@ describe('storage quota', () => {
     });
     expect(await hooked.limitBytes(WELL_KNOWN.organizationA)).toBe(99);
     expect(await hooked.limitBytes(WELL_KNOWN.organizationB)).toBeNull();
-    expect(
-      await hooked.limitBytes(WELL_KNOWN.ownerA as unknown as typeof WELL_KNOWN.organizationA),
-    ).toBe(10);
+    const unknownOrganization = asId<'OrganizationId'>('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+    expect(await hooked.limitBytes(unknownOrganization)).toBe(10);
   });
 
   it('checks headroom and treats null as unlimited', () => {

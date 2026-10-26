@@ -44,7 +44,7 @@ export function requireWriteAccess(ctx: ActorContext, file: StoredFile): Result<
 /**
  * The platform's convention for the service role (workers, edge functions, event handlers): a context
  * with every permission and no user. Owners also hold `'*'`, but always with an actor id. The kernel
- * has no helper for this yet (see NEEDS.md); `billing-plans` uses the same rule.
+ * has no helper for this yet (NEEDS.md); `billing-plans` and `accounting` use the same rule.
  */
 export function isServiceContext(ctx: ActorContext): boolean {
   return ctx.actorId === null && ctx.permissions === '*';
@@ -60,8 +60,17 @@ export function requireServiceRole(ctx: ActorContext): Result<void> {
   return err(CommonErrors.Forbidden({ reason: 'service role only' }));
 }
 
-/** Loads a row the caller can see, or `FileErrors.NotFound`. */
-export async function loadFile(repository: FileRepository, id: FileId): AsyncResult<StoredFile> {
+/**
+ * Loads a row the caller can see, or `FileErrors.NotFound`. Anonymous callers are refused before any
+ * read: no row is readable without a session (public bytes are located through `findPublicRef`), and
+ * refusing here gives the same answer whether or not the store would have raised a privilege error.
+ */
+export async function loadFile(
+  repository: FileRepository,
+  id: FileId,
+  ctx: ActorContext,
+): AsyncResult<StoredFile> {
+  if (ctx.actorId === null) return err(CommonErrors.Unauthenticated());
   const found = await repository.findById(id);
   if (!found.ok) return found;
   return found.value === null ? err(FileErrors.NotFound({ fileId: id })) : ok(found.value);

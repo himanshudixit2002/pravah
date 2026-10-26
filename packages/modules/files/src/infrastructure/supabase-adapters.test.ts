@@ -61,14 +61,13 @@ describe('SupabaseFileStorage', () => {
   it('maps storage failures from every call', async () => {
     const failing = createFakeSupabase({});
     const boom = { message: 'Internal error', statusCode: '500' };
-    const bucket = {
+    failing.storage.overrides = {
       createSignedUploadUrl: () => Promise.resolve({ data: null, error: boom }),
       info: () => Promise.resolve({ data: null, error: boom }),
       createSignedUrl: () => Promise.resolve({ data: null, error: boom }),
       remove: () => Promise.resolve({ data: null, error: boom }),
       copy: () => Promise.resolve({ data: null, error: boom }),
     };
-    (failing.storage as unknown as { from: () => typeof bucket }).from = () => bucket;
     const storage = new SupabaseFileStorage(failing.client, new FixedClock());
     for (const result of [
       await storage.createUploadUrl(REF.bucket, REF.path, 'application/pdf', 1),
@@ -248,14 +247,13 @@ describe('SupabaseFileRepository error paths', () => {
 describe('SupabaseFileStorage sparse responses', () => {
   it('copes with storage omitting optional fields or data', async () => {
     const fake = createFakeSupabase({});
-    const bucket = {
+    fake.storage.overrides = {
       createSignedUploadUrl: () => Promise.resolve({ data: null, error: null }),
       info: () => Promise.resolve({ data: {}, error: null }),
       createSignedUrl: () => Promise.resolve({ data: null, error: null }),
       remove: () => Promise.resolve({ data: [], error: null }),
       copy: () => Promise.resolve({ data: { path: 'x' }, error: null }),
     };
-    (fake.storage as unknown as { from: () => typeof bucket }).from = () => bucket;
     const storage = new SupabaseFileStorage(fake.client, new FixedClock());
     const noUrl = await storage.createUploadUrl(REF.bucket, REF.path, 'application/pdf', 1);
     expect(!noUrl.ok && noUrl.error.code).toBe('FILE_STORAGE_FAILURE');

@@ -19,6 +19,22 @@ describe('mapSupabaseError', () => {
       'FILE_UNSUPPORTED_CONTENT_TYPE',
     );
     expect(mapSupabaseError({ message: 'FILE_INVALID_OWNER: x' }).code).toBe('FILE_INVALID_OWNER');
+    // files_finalize's storage and quota checks keep their meaning instead of becoming Unexpected.
+    for (const [message, code] of [
+      ['FILE_OBJECT_MISSING: no object at private-docs/a.pdf', 'FILE_OBJECT_MISSING'],
+      [
+        'FILE_CONTENT_TYPE_MISMATCH: stored application/pdf for declared image/png',
+        'FILE_CONTENT_TYPE_MISMATCH',
+      ],
+      [
+        'FILE_QUOTA_EXCEEDED: 2147483000 bytes used, 1000 incoming, limit 2147483648',
+        'FILE_QUOTA_EXCEEDED',
+      ],
+    ] as const) {
+      const mapped = mapSupabaseError({ message, code: 'P0001' }, { op: 'files.finalize' });
+      expect(mapped.code).toBe(code);
+      expect(mapped.details).toEqual({ op: 'files.finalize', sql: message });
+    }
     expect(mapSupabaseError({ message: 'CONFLICT' }).code).toBe('CONFLICT');
     expect(mapSupabaseError({ message: 'CONFLICT:   ' }).message).toBe(
       mapSupabaseError({ message: 'CONFLICT' }).message,
