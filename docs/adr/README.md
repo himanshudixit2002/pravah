@@ -80,6 +80,7 @@ Every record in this folder on 2026-10-26 (28 records). Add a row in the same ch
 | [0120](./0120-file-ownership-buckets-and-signed-access.md) | Files have an owner, two buckets and signed private access | Accepted, 2026-10-21; decision 3 amended by ADR-0121 |
 | [0121](./0121-private-file-rows-and-split-storage-clients.md) | File rows stay private; bytes and rows use separate clients | Accepted, 2026-10-26 |
 | [0122](./0122-audit-trail-recording-and-retention.md) | Audit trail recording, immutability and retention | Accepted |
+| [0127](./0127-reporting-order-independent-read-models.md) | Reporting read models are order-independent projections | Accepted, 2026-10-26 |
 
 No records yet in 0090-0099 (payments), 0100-0119 (rewards, engagement), 0130-0139 (web), 0140-0149 (mobile) or 0150-0159 (infrastructure).
 
