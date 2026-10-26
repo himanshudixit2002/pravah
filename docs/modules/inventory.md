@@ -164,6 +164,15 @@ RLS: select only, for `inventory.view` holders, scoped with `app.has_branch_acce
 the functions. Anonymous callers read nothing; `inventory_public_availability` returns booleans only.
 Composite foreign keys keep products, batches and transfer lines inside their organization.
 
+Grants: Supabase's default privileges grant every privilege on every new table and sequence to `anon`,
+`authenticated` and `service_role` directly, so all eleven tables are revoked from `anon` and
+`authenticated` by name and members get back `select` only, the one operation their policies govern
+(a direct `update` or `delete` is refused with `42501`, not silently filtered). The identity sequences
+of `stock_movements`, `cost_layers` and `stock_reservations` are revoked from both API roles: inserts
+into an identity column check no sequence privilege, and only the definer functions insert. Function
+grants are in the next section; pgTAP checks a named matrix of every public `inventory_*` function
+(an unlisted one fails), the `app` helpers, the table privileges and the sequences.
+
 ## SQL functions (contracts for other modules)
 
 All are `security definer`, `set search_path = public`, refuse anonymous callers, treat a call without

@@ -4,7 +4,7 @@
 -- delete reassigns products), collections, import (preview vs commit, dedupe by SKU, foreign SKUs),
 -- bulk edit (price %, skips with reasons) and the read functions (list, search, barcode, snapshots).
 begin;
-select plan(284);
+select plan(286);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -500,6 +500,67 @@ select ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.p
   where n.nspname = 'app' and p.proname in ('catalog_write_variants', 'catalog_write_media', 'catalog_import_group', 'catalog_lock_category_tree', 'catalog_check_variants')
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))),
   'internal write helpers are not executable by API roles');
+-- The full matrix: every catalog function in public and app with the roles meant to call it (the pure
+-- helpers keep PUBLIC execute: constraints, the generated search column and the read functions use
+-- them). An unlisted catalog function fails.
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.catalog_save_product(jsonb, integer, text[], text, text)', false, true, true),
+  ('public.catalog_set_published(uuid, boolean, boolean, text)', false, true, true),
+  ('public.catalog_count_products(uuid)', false, true, true),
+  ('public.catalog_move_category(uuid, uuid, uuid)', false, true, true),
+  ('public.catalog_delete_category(uuid, uuid, uuid)', false, true, true),
+  ('public.catalog_save_collection(jsonb, integer)', false, true, true),
+  ('public.catalog_list_products(uuid, jsonb, text, integer, jsonb)', false, true, true),
+  ('public.catalog_search(uuid, text, integer, boolean)', false, true, true),
+  ('public.catalog_lookup_barcode(uuid, text)', false, true, true),
+  ('public.catalog_snapshots(uuid, uuid[])', false, true, true),
+  ('public.catalog_import(uuid, jsonb, text, text)', false, true, true),
+  ('public.catalog_bulk_edit(uuid, uuid[], jsonb, text)', false, true, true),
+  ('app.catalog_require(uuid, text)', false, true, true),
+  ('app.catalog_free_product_slug(uuid, text)', false, true, true),
+  ('app.catalog_category_name_path(uuid)', false, true, true),
+  ('app.catalog_product_json(uuid)', false, true, true),
+  ('app.catalog_collection_json(uuid)', false, true, true),
+  ('app.catalog_snapshot_json(uuid)', false, true, true),
+  ('app.catalog_is_anonymous()', false, false, false),
+  ('app.catalog_check_variants(uuid)', false, false, false),
+  ('app.catalog_write_variants(uuid, uuid, jsonb, uuid)', false, false, false),
+  ('app.catalog_write_media(uuid, uuid, jsonb, uuid)', false, false, false),
+  ('app.catalog_import_group(uuid, jsonb, text, uuid, text)', false, false, false),
+  ('app.catalog_lock_category_tree(uuid)', false, false, false),
+  ('app.catalog_guard_category_tree()', false, false, false),
+  ('app.catalog_protect_publish_columns()', false, false, false),
+  ('app.catalog_slugify(text)', true, true, true),
+  ('app.catalog_error_code(text, text, text)', true, true, true),
+  ('app.catalog_apply_percent(bigint, numeric, text)', true, true, true),
+  ('app.catalog_canonical_options(jsonb, jsonb)', true, true, true),
+  ('app.catalog_import_errors(jsonb, text, text)', true, true, true),
+  ('app.catalog_merge_axes(jsonb, jsonb)', true, true, true),
+  ('app.catalog_search_vector(text, text[])', true, true, true),
+  ('app.catalog_tiers_valid(jsonb)', true, true, true),
+  ('app.catalog_tiers_within(jsonb, bigint)', true, true, true),
+  ('app.catalog_variant_name(jsonb, jsonb)', true, true, true)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('public', 'app') and p.proname like 'catalog\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every catalog function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.product_categories'), ('public.products'), ('public.product_variants'),
+                ('public.product_media'), ('public.product_collections'), ('public.product_collection_items')) as t(tbl)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv in ('select', 'insert', 'update', 'delete'))),
+  null::text[], 'anon holds no table privilege; members hold the four operations their policies govern');
 select tests.authenticate_as_anon();
 select throws_ok('select count(*) from public.products', '42501', null, 'anon cannot read products');
 select throws_ok(format('select public.catalog_count_products(%L)', :'org_a'), '42501', null, 'anon cannot count products of an organization');

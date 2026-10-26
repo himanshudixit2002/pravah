@@ -143,6 +143,20 @@ SQL functions (`security definer`, `set search_path = public`, errors raised as 
 
 No new permission keys: every operation is scoped to the acting user or the platform admin flag.
 
+### Grants
+
+Supabase's default privileges grant `EXECUTE` on every new public function, and every privilege on every new table, to `anon`, `authenticated` and `service_role` directly (not through `PUBLIC`). The migration therefore revokes every function and table by name from all of them and grants back exactly its callers; the pgTAP grant matrix lists every identity function (an unlisted one fails) and checks the table privileges.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| user functions (`identity_register_user`, `identity_record_login`, `identity_revoke_session`, `identity_revoke_other_sessions`, `identity_request_deletion`, `identity_cancel_deletion`, `identity_request_data_export`) | no | execute | no (they act on `auth.uid()` only) |
+| `identity_due_deletions`, `identity_finalize_deletion` | no | no | execute (deletion sweeper) |
+| `handle_new_user`, `handle_user_updated`, `app.identity_protect_profile_columns` | no | no | no (trigger functions need no grant) |
+| `app.identity_require_user`, `app.identity_iso` | no | no | no (called inside the definer functions only) |
+| `user_profiles` | none | select, update | all (bypasses RLS) |
+| `user_sessions` | none | select, insert, update | all |
+| `data_export_jobs` | none | select, insert | all (the worker moves jobs along) |
+
 ## Events
 
 Publishes `UserRegistered` (from `identity_register_user` / the in-memory profile repository) and `NewLoginDetected` (from `identity_record_login` / the in-memory session registry). The write adapter owns the append so the event and the row change are one transaction (ADR-0051); use cases never publish these themselves. Consumes none.

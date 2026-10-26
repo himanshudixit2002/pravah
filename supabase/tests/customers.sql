@@ -6,7 +6,7 @@
 -- refuses stale plans; verifications enforce wrong code, expiry, attempts, caps and rate limits; execute
 -- grants match the matrix.
 begin;
-select plan(239);
+select plan(240);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -554,11 +554,10 @@ select throws_ok(format($$ select public.customers_start_link(%L, null, 'phone',
 select throws_ok(format($$ select public.customers_link_by_qr(%L, %L) $$, :'shopper', :'meera'), '42501', 'FORBIDDEN: server only', 'customers_link_by_qr refuses a signed-in session');
 select throws_ok(format($$ select public.customers_record_sales_fact(%L, %L, '10000000-0000-4000-8000-000000000001', 'paid') $$, :'org_a', :'deepak'), '42501', 'FORBIDDEN: server only', 'customers_record_sales_fact refuses a signed-in session');
 select tests.clear_auth();
--- Supabase gives anon and authenticated EXECUTE on every new public function, so each one is revoked by
--- name and granted back to exactly its callers. Lists the (role, function) pairs that deviate.
-select is(
-  (select array_agg(r.role || ' ' || f.fn order by f.fn, r.role)
-   from (values
+-- Supabase gives anon, authenticated and service_role EXECUTE on every new public function, so each one
+-- is revoked by name and granted back to exactly its callers. Lists the (role, function) pairs that
+-- deviate, and any public customers function the matrix does not list.
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
      ('public.customers_create(uuid, uuid, jsonb, text, text)', false, true, true),
      ('public.customers_search(uuid, text, text[], boolean, boolean, boolean, timestamptz, uuid, integer)', false, true, true),
      ('public.customers_find_duplicates(uuid, integer)', false, true, true),
@@ -579,11 +578,35 @@ select is(
      ('app.customers_resolve_merged(uuid, uuid)', false, false, false),
      ('app.customers_resum_stats(uuid, uuid)', false, false, false),
      ('app.customers_current_stats(uuid, uuid)', false, false, false)
-   ) as f(fn, anon_may, authenticated_may, service_may)
-   cross join lateral (values ('anon', f.anon_may), ('authenticated', f.authenticated_may), ('service_role', f.service_may)) as r(role, expected)
-   where has_function_privilege(r.role, f.fn, 'execute') <> r.expected),
-  null::text[], 'execute grants match the matrix for every customers function');
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname like 'customers\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every customers function');
 select ok(not has_table_privilege('authenticated', 'app.customer_segment_facts', 'select'), 'the cross-tenant segment facts view is not readable by members');
+-- Table privileges: anon none; members exactly the operations their policies allow (verifications:
+-- the safe columns only, checked above through the column grant).
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.customers', array['select', 'insert', 'update']),
+                ('public.customer_addresses', array['select', 'insert', 'update', 'delete']),
+                ('public.customer_stats', array['select']),
+                ('public.customer_invoice_balances', array['select']),
+                ('public.customer_segments', array['select', 'insert', 'update']),
+                ('public.customer_link_verifications', array[]::text[]),
+                ('public.customer_contacts_verified', array['select'])) as t(tbl, member_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv = any (t.member_privs))),
+  null::text[], 'anon holds no table privilege; members hold exactly the operations their policies allow');
 
 select * from finish();
 rollback;

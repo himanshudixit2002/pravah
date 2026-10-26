@@ -1,7 +1,7 @@
 -- pgTAP: notifications. A user never reads or writes another user's inbox, tokens or preferences;
 -- deliveries are worker-only; enqueue dedupes and appends the event; tokens move with the login.
 begin;
-select plan(84);
+select plan(92);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -203,6 +203,61 @@ select throws_ok(
 select throws_ok(
   $$ insert into public.notification_deliveries (notification_id, channel, provider) values ('10000000-0000-4000-8000-000000000001', 'fax', 'expo') $$,
   '23514', null, 'delivery channel is constrained');
+
+-- -----------------------------------------------------------------------------
+-- Grants. Supabase's default privileges hand anon, authenticated and service_role EXECUTE on every
+-- new function and every privilege on every new table, so the migration revokes each by name and
+-- grants back exactly its callers. The matrix lists every notifications function; an unlisted one fails.
+-- -----------------------------------------------------------------------------
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.notifications_mark_read(uuid[])', false, true, false),
+  ('public.notifications_mark_all_read()', false, true, false),
+  ('public.notifications_unread_count()', false, true, false),
+  ('public.notifications_register_push_token(uuid, text, text, text, text)', false, true, false),
+  ('public.notifications_unregister_push_token(text)', false, true, false),
+  ('public.notifications_enqueue(uuid, uuid, uuid, text, integer, text, text, text, text, jsonb, timestamptz, timestamptz, text, timestamptz, jsonb, text, text)', false, false, true),
+  ('public.notifications_due(timestamptz, integer)', false, false, true),
+  ('public.notifications_member_user_ids(uuid, text)', false, false, true),
+  ('public.notifications_user_contacts(uuid[])', false, false, true),
+  ('public.notifications_user_by_contact(text, text)', false, false, true),
+  ('public.notifications_customer_users(uuid[])', false, false, true)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('public', 'app') and p.proname like 'notifications\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every notifications function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.push_tokens', array['select', 'insert', 'update', 'delete']),
+                ('public.notifications', array['select']),
+                ('public.notification_preferences', array['select', 'insert', 'update', 'delete']),
+                ('public.notification_deliveries', array[]::text[])) as t(tbl, member_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv = any (t.member_privs))),
+  null::text[], 'anon holds no table privilege; users hold exactly the operations their policies allow');
+select ok(has_column_privilege('authenticated', 'public.notifications', 'read_at', 'update')
+  and not has_column_privilege('authenticated', 'public.notifications', 'title', 'update'),
+  'users may update the read marker of a notification and nothing else');
+select tests.authenticate_as_anon();
+select throws_ok(
+  $$ select public.notifications_enqueue(null, '10000000-0000-4000-8000-000000000001', null, 'x', 1, 'orders', 't', 'b', null, '{}', now(), null, null, null, '[]', null, null) $$,
+  '42501', null, 'anonymous callers cannot enqueue notifications');
+select throws_ok(format($$ select * from public.notifications_user_contacts(array[%L]::uuid[]) $$, :'owner_a'), '42501', null, 'anonymous callers cannot read contacts');
+select throws_ok($$ select count(*) from public.push_tokens $$, '42501', null, 'anonymous callers cannot read push tokens');
+select tests.clear_auth();
+select tests.authenticate_as(:'owner_b'::uuid);
+select throws_ok($$ select public.notifications_user_by_contact('notif-owner-a@example.com', null) $$, '42501', null, 'members cannot look users up by contact');
+select throws_ok($$ select count(*) from public.notifications_due(now(), 10) $$, '42501', null, 'members cannot scan due notifications');
+select tests.clear_auth();
 
 select * from finish();
 rollback;

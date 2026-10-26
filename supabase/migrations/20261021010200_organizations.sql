@@ -840,12 +840,13 @@ begin
 end $$;
 
 -- The export finished: attach it and close the organization. The export worker calls this with the
--- service role (no uid); a signed-in caller must be a platform admin.
+-- service role (no uid); a signed-in caller must be a platform admin. An anonymous caller has no uid
+-- either, so the anon role is refused by name (second line of defence behind the revoked EXECUTE).
 create or replace function public.org_complete_closure(p_request_id uuid, p_export_file_id uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare v_req public.organization_closure_requests%rowtype;
 begin
-  if auth.uid() is not null and not app.is_platform_admin() then
+  if coalesce(auth.role(), '') = 'anon' or (auth.uid() is not null and not app.is_platform_admin()) then
     raise exception 'FORBIDDEN: platform admin required' using errcode = '42501';
   end if;
   select * into v_req from public.organization_closure_requests where id = p_request_id for update;
@@ -896,9 +897,14 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Grants: user-facing functions to authenticated, worker functions to service_role only
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function, and every
+-- privilege on every new table, to anon, authenticated and service_role directly (not through
+-- PUBLIC). So every function and table of this migration is revoked from all of them by name and
+-- granted back to exactly its callers; supabase/tests/organizations.sql checks the matrix.
 -- -----------------------------------------------------------------------------
 revoke all on function
+  public.org_slug_available(text),
+  public.org_public_profile(text),
   public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[]),
   public.org_update_settings(uuid, text, jsonb, integer, jsonb),
   public.org_mark_sample_data_loaded(uuid, timestamptz, jsonb),
@@ -916,8 +922,14 @@ revoke all on function
   public.org_complete_closure(uuid, uuid),
   public.org_set_verified(uuid, timestamptz),
   public.org_set_plan_code(uuid, text)
-from public;
+from public, anon, authenticated, service_role;
 
+-- Visitors (sign-up slug check, marketplace storefront): a boolean and the public profile subset.
+grant execute on function public.org_slug_available(text), public.org_public_profile(text)
+to anon, authenticated, service_role;
+
+-- Members: each function requires a signed-in user and checks the permission inside
+-- (app.org_require_permission), so the service role (no user) has no use for them.
 grant execute on function
   public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[]),
   public.org_update_settings(uuid, text, jsonb, integer, jsonb),
@@ -932,9 +944,35 @@ grant execute on function
   public.org_delete_custom_role(uuid, uuid),
   public.org_request_verification(uuid, uuid, uuid[], text),
   public.org_request_closure(uuid, uuid, timestamptz),
-  public.org_cancel_closure(uuid, uuid),
-  public.org_complete_closure(uuid, uuid)
-to authenticated, service_role;
+  public.org_cancel_closure(uuid, uuid)
+to authenticated;
+
+-- The export worker (service role) or a platform admin on their own session (checked inside).
+grant execute on function public.org_complete_closure(uuid, uuid) to authenticated, service_role;
 
 -- Consumed-event setters: only the worker (service role) persists other contexts' decisions.
 grant execute on function public.org_set_verified(uuid, timestamptz), public.org_set_plan_code(uuid, text) to service_role;
+
+-- Helpers run only inside the definer functions above (as their owner) or as trigger functions,
+-- which need no EXECUTE grant. The two write guards are the exception: the invoker-rights triggers
+-- call them as `authenticated`.
+revoke all on function
+  app.org_protect_columns(), app.org_members_guard(), app.org_roles_guard(), app.org_iso(timestamptz),
+  app.org_require_permission(uuid, text), app.org_check_settings(jsonb), app.org_check_permissions(uuid, text[]),
+  app.org_onboarding_step_keys(), app.org_required_onboarding_steps(),
+  app.org_guard_member_write(text, public.organization_members, public.organization_members),
+  app.org_guard_role_write(text, public.roles, public.roles)
+from public, anon, authenticated, service_role;
+grant execute on function
+  app.org_guard_member_write(text, public.organization_members, public.organization_members),
+  app.org_guard_role_write(text, public.roles, public.roles)
+to authenticated;
+
+-- Tables: nothing here is public (visitors read org_public_profile). Members keep exactly the
+-- operations their RLS policies allow: select, insert and update; nobody deletes through the API.
+revoke all on public.organization_settings, public.organization_onboarding_steps,
+  public.organization_closure_requests, public.verification_requests
+from anon, authenticated;
+grant select, insert, update on public.organization_settings, public.organization_onboarding_steps,
+  public.organization_closure_requests, public.verification_requests
+to authenticated;

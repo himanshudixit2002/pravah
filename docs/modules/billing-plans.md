@@ -185,6 +185,20 @@ Indexes: `plans(sort_order, code) where is_public`, `subscriptions(plan_code)`, 
 
 All functions are `security definer` with `search_path = public`, raise `'CODE: message'` (the adapters map the leading code to `BillingErrors`/`CommonErrors`), and append events with `app.append_event` in the same transaction. The operator functions are granted to `authenticated` as well as `service_role` because `requireOperator` admits platform admins on the request-scoped client; each of them refuses everyone else with `FORBIDDEN` (`app.billing_is_admin_or_service`).
 
+### Grants
+
+Supabase's default privileges grant `EXECUTE` on every new public function, and every privilege on every new table, to `anon`, `authenticated` and `service_role` directly (not through `PUBLIC`). The migration revokes every function and table by name from all of them and grants back exactly its callers; the pgTAP grant matrix lists every `billing_*` function in `public` and `app` (an unlisted one fails) and checks the table privileges.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| `billing_proration` | execute (pricing page; reads no table) | execute | execute |
+| manager commands, member reads (`billing_start_subscription`, `billing_change_plan`, `billing_cancel_subscription`, `billing_usage`, `billing_subscription`, `billing_entitlements`, `billing_report_limit_reached`) | no | execute (`billing.manage` / membership checked inside) | execute (event handlers, other modules' entitlement checks) |
+| operator and plan-admin commands (`billing_due_subscriptions`, `billing_renew_subscription`, `billing_mark_past_due`, `billing_recover_subscription`, `billing_record_platform_payment`, `billing_attach_invoice_pdf`, `billing_admin_override_subscription`, `billing_admin_update_plan`) | no | execute (platform admins only, checked inside) | execute (jobs, payments) |
+| `app.billing_days_ceil`, `app.billing_share` | execute (the invoker-rights proration preview calls them) | execute | execute |
+| other `app.billing_*` helpers | no | no | no (called inside the definer functions only) |
+| `plans`, `plan_features`, `plan_limits` | select | select, insert, update, delete (platform-admin policies) | all (bypasses RLS) |
+| `subscriptions`, `subscription_events`, `billing_invoices` | none | select | all |
+
 `billing_usage` expects, when those modules land: `products(organization_id, deleted_at)`, `invoices(organization_id, status, issued_at)`, `campaigns(organization_id, status = 'active')`; `staff` and `locations` count `organization_members` (active) and `branches` (active, not deleted) from the foundation. The month boundary for `invoices_per_month` uses the organization's timezone.
 
 ## Events

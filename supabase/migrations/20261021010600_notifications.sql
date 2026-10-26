@@ -141,15 +141,21 @@ create policy notifications_select_owner on public.notifications for select to a
   using (user_id = auth.uid());
 create policy notifications_update_owner on public.notifications for update to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
--- Inserts come from the worker only; users may change nothing but the read marker.
-revoke insert, update, delete on public.notifications from authenticated;
-grant update (read_at) on public.notifications to authenticated;
 
 create policy notification_preferences_all_owner on public.notification_preferences for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- Table privileges: nothing here is public, so anon holds none (Supabase's default privileges would
+-- otherwise hand it every privilege, leaving RLS as the only barrier). Users keep exactly the
+-- operations their policies allow. Revoking a table privilege also drops its column grants, so the
+-- read-marker column grant comes after the revoke.
+revoke all on public.push_tokens, public.notifications, public.notification_preferences, public.notification_deliveries
+from anon, authenticated;
+grant select, insert, update, delete on public.push_tokens, public.notification_preferences to authenticated;
+-- Inserts come from the worker only; users may change nothing but the read marker.
+grant select on public.notifications to authenticated;
+grant update (read_at) on public.notifications to authenticated;
 -- notification_deliveries: service role only (no policies, no grants to users).
-revoke all on public.notification_deliveries from authenticated, anon;
 
 -- -----------------------------------------------------------------------------
 -- Functions: user-facing (authenticated)
@@ -251,20 +257,24 @@ begin
   return v_count > 0;
 end $$;
 
+-- Supabase's default privileges grant EXECUTE on every new public function to anon, authenticated and
+-- service_role directly (not through PUBLIC), so each function is revoked from all of them by name and
+-- granted back to exactly its callers; supabase/tests/notifications.sql checks the matrix. These act
+-- on auth.uid() only, so they belong to the signed-in user alone.
 revoke all on function
   public.notifications_mark_read(uuid[]),
   public.notifications_mark_all_read(),
   public.notifications_unread_count(),
   public.notifications_register_push_token(uuid, text, text, text, text),
   public.notifications_unregister_push_token(text)
-from public;
+from public, anon, authenticated, service_role;
 grant execute on function
   public.notifications_mark_read(uuid[]),
   public.notifications_mark_all_read(),
   public.notifications_unread_count(),
   public.notifications_register_push_token(uuid, text, text, text, text),
   public.notifications_unregister_push_token(text)
-to authenticated, service_role;
+to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Functions: worker side (service role)
@@ -441,6 +451,7 @@ begin
   end;
 end $$;
 
+-- Worker only: these read contacts and memberships across users and tenants, and write any inbox.
 revoke all on function
   public.notifications_enqueue(uuid, uuid, uuid, text, integer, text, text, text, text, jsonb, timestamptz, timestamptz, text, timestamptz, jsonb, text, text),
   public.notifications_due(timestamptz, integer),
@@ -448,7 +459,7 @@ revoke all on function
   public.notifications_user_contacts(uuid[]),
   public.notifications_user_by_contact(text, text),
   public.notifications_customer_users(uuid[])
-from public;
+from public, anon, authenticated, service_role;
 grant execute on function
   public.notifications_enqueue(uuid, uuid, uuid, text, integer, text, text, text, text, jsonb, timestamptz, timestamptz, text, timestamptz, jsonb, text, text),
   public.notifications_due(timestamptz, integer),

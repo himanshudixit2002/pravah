@@ -1,7 +1,7 @@
 -- pgTAP: identity-access. A user never reads or writes another user's profile, sessions or export
 -- jobs; the auth triggers keep profiles in step; the identity_* functions enforce their invariants.
 begin;
-select plan(86);
+select plan(92);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -325,7 +325,12 @@ select is(:'job'::jsonb ->> 'status', 'queued', 'a data export request is queued
 select public.identity_request_data_export() as job2 \gset
 select is(:'job2'::jsonb ->> 'id', :'job'::jsonb ->> 'id', 'a second request returns the pending job');
 select is((select count(*) from public.data_export_jobs), 1::bigint, 'user B sees exactly one job');
-update public.data_export_jobs set status = 'done' where id = (:'job'::jsonb ->> 'id')::uuid;
+select throws_ok(
+  format($$ update public.data_export_jobs set status = 'done' where id = %L::uuid $$, :'job'::jsonb ->> 'id'),
+  '42501',
+  null,
+  'a user holds no update privilege on export jobs'
+);
 select is(
   (select status from public.data_export_jobs where id = (:'job'::jsonb ->> 'id')::uuid),
   'queued',
@@ -350,6 +355,57 @@ select throws_ok(
   null,
   'one pending export per user is enforced by a unique index, even for the service role'
 );
+
+-- -----------------------------------------------------------------------------
+-- Grants. Supabase's default privileges hand anon, authenticated and service_role EXECUTE on every
+-- new function and every privilege on every new table, so the migration revokes each by name and
+-- grants back exactly its callers. The matrix lists every identity function; an unlisted one fails.
+-- -----------------------------------------------------------------------------
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.identity_register_user(text, text, text, text, text, text)', false, true, false),
+  ('public.identity_record_login(text, text, text, text, text)', false, true, false),
+  ('public.identity_revoke_session(uuid)', false, true, false),
+  ('public.identity_revoke_other_sessions(text)', false, true, false),
+  ('public.identity_request_deletion(text)', false, true, false),
+  ('public.identity_cancel_deletion(text)', false, true, false),
+  ('public.identity_request_data_export()', false, true, false),
+  ('public.identity_due_deletions(timestamptz, integer)', false, false, true),
+  ('public.identity_finalize_deletion(uuid)', false, false, true),
+  ('public.handle_new_user()', false, false, false),
+  ('public.handle_user_updated()', false, false, false),
+  ('app.identity_require_user()', false, false, false),
+  ('app.identity_iso(timestamptz)', false, false, false),
+  ('app.identity_protect_profile_columns()', false, false, false)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('public', 'app') and (p.proname like 'identity\_%' or p.proname in ('handle_new_user', 'handle_user_updated'))
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every identity-access function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.user_profiles', array['select', 'update']),
+                ('public.user_sessions', array['select', 'insert', 'update']),
+                ('public.data_export_jobs', array['select', 'insert'])) as t(tbl, member_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv = any (t.member_privs))),
+  null::text[], 'anon holds no table privilege; users hold exactly the operations their policies allow');
+select tests.authenticate_as_anon();
+select throws_ok(
+  format($$ select public.identity_finalize_deletion(%L::uuid) $$, :'user_b'),
+  '42501', null, 'anonymous callers cannot finalise a deletion'
+);
+select throws_ok($$ select * from public.identity_due_deletions(now(), 10) $$, '42501', null, 'anonymous callers cannot list due deletions');
+select throws_ok($$ select count(*) from public.user_profiles $$, '42501', null, 'anonymous callers cannot read profiles');
+select tests.clear_auth();
 
 select * from finish();
 rollback;

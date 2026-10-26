@@ -410,6 +410,17 @@ create policy product_collection_items_write_managers on public.product_collecti
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
+-- Table privileges. Nothing here is public, so anon holds none: Supabase's default privileges would
+-- otherwise hand anon and authenticated every privilege (truncate included), leaving RLS as the only
+-- barrier. Members keep the four operations their policies govern (product.view reads,
+-- product.manage writes).
+revoke all on public.product_categories, public.products, public.product_variants, public.product_media,
+  public.product_collections, public.product_collection_items
+from anon, authenticated;
+grant select, insert, update, delete on public.product_categories, public.products, public.product_variants,
+  public.product_media, public.product_collections, public.product_collection_items
+to authenticated;
+
 -- -----------------------------------------------------------------------------
 -- Helpers (app schema, not exposed through PostgREST)
 -- -----------------------------------------------------------------------------

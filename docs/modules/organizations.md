@@ -227,6 +227,29 @@ plus the public reads `org_slug_available` and `org_public_profile` (anon).
 No new permission keys: `organization.manage`, `organization.close`, `team.view` and `team.manage`
 from the foundation cover the context.
 
+### Grants
+
+Supabase's default privileges grant `EXECUTE` on every new public function, and every privilege on
+every new table, to `anon`, `authenticated` and `service_role` directly (not through `PUBLIC`). The
+migration revokes every function and table of this context by name from all of them and grants back
+exactly its callers; the pgTAP grant matrix lists every `org_*` function in `public` and `app` (an
+unlisted one fails) and checks the table privileges.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| `org_slug_available`, `org_public_profile` | execute | execute | execute |
+| member functions (`org_create_organization`, `org_update_settings`, `org_mark_sample_data_loaded`, `org_complete_onboarding_step`, `org_create_branch`, `org_invite_member`, `org_change_member_role`, `org_remove_member`, the three custom-role functions, `org_request_verification`, `org_request_closure`, `org_cancel_closure`) | no | execute (permission checked inside) | no (they need a signed-in user) |
+| `org_complete_closure` | no (also refused inside by name) | execute (platform admins only, checked inside) | execute (export worker) |
+| `org_set_verified`, `org_set_plan_code` | no | no | execute (consumed-event handlers) |
+| `app.org_guard_member_write`, `app.org_guard_role_write` | no | execute (the invoker-rights guard triggers call them) | no |
+| other `app.org_*` helpers and trigger functions | no | no | no |
+| `organization_settings`, `organization_onboarding_steps`, `organization_closure_requests`, `verification_requests` | none | select, insert, update | all (bypasses RLS) |
+
+`org_complete_closure` treats a caller without a uid as the export worker, so it refuses the anon role
+by name as a second line of defence behind the revoked `EXECUTE`. The foundation's tenancy tables and
+its `create_organization` / `accept_invite` functions are not created by this migration;
+`scripts/audit-grants.sh` reports their remaining `anon` privileges.
+
 ## Extension points
 
 - `PermissionCatalog` is data: other modules add keys in their migrations; custom roles pick them up.

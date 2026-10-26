@@ -2,7 +2,7 @@
 -- permission failures, last-owner rule (RPC and direct-write paths), custom role validation,
 -- settings version conflicts, server-held onboarding gate, worker-side setters.
 begin;
-select plan(151);
+select plan(157);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -356,6 +356,76 @@ select public.org_request_closure(null, :'org_b'::uuid, null) ->> 'id' as closur
 select tests.clear_auth();
 select is(public.org_complete_closure(:'closure_b2'::uuid, gen_random_uuid()) ->> 'status', 'completed', 'service role (export worker) completes closure');
 select is((select status from public.organizations where id = :'org_b'::uuid), 'closed', 'worker completion closes the organization');
+
+-- -----------------------------------------------------------------------------
+-- Grants. Supabase's default privileges hand anon, authenticated and service_role EXECUTE on every
+-- new function and every privilege on every new table, so the migration revokes each by name and
+-- grants back exactly its callers. The matrix lists every org_* function; an unlisted one fails.
+-- -----------------------------------------------------------------------------
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.org_slug_available(text)', true, true, true),
+  ('public.org_public_profile(text)', true, true, true),
+  ('public.org_create_organization(text, text, text, text, text[], text, text, char, jsonb, text[])', false, true, false),
+  ('public.org_update_settings(uuid, text, jsonb, integer, jsonb)', false, true, false),
+  ('public.org_mark_sample_data_loaded(uuid, timestamptz, jsonb)', false, true, false),
+  ('public.org_complete_onboarding_step(uuid, text, jsonb)', false, true, false),
+  ('public.org_create_branch(uuid, uuid, text, text, jsonb, double precision, double precision, text, text, jsonb, text)', false, true, false),
+  ('public.org_invite_member(uuid, uuid, text, text, uuid, uuid[], timestamptz)', false, true, false),
+  ('public.org_change_member_role(uuid, uuid, uuid)', false, true, false),
+  ('public.org_remove_member(uuid, uuid)', false, true, false),
+  ('public.org_create_custom_role(uuid, uuid, text, text, text, text[])', false, true, false),
+  ('public.org_update_custom_role(uuid, uuid, text, text, text[], integer)', false, true, false),
+  ('public.org_delete_custom_role(uuid, uuid)', false, true, false),
+  ('public.org_request_verification(uuid, uuid, uuid[], text)', false, true, false),
+  ('public.org_request_closure(uuid, uuid, timestamptz)', false, true, false),
+  ('public.org_cancel_closure(uuid, uuid)', false, true, false),
+  ('public.org_complete_closure(uuid, uuid)', false, true, true),
+  ('public.org_set_verified(uuid, timestamptz)', false, false, true),
+  ('public.org_set_plan_code(uuid, text)', false, false, true),
+  ('app.org_guard_member_write(text, public.organization_members, public.organization_members)', false, true, false),
+  ('app.org_guard_role_write(text, public.roles, public.roles)', false, true, false),
+  ('app.org_protect_columns()', false, false, false),
+  ('app.org_members_guard()', false, false, false),
+  ('app.org_roles_guard()', false, false, false),
+  ('app.org_iso(timestamptz)', false, false, false),
+  ('app.org_require_permission(uuid, text)', false, false, false),
+  ('app.org_check_settings(jsonb)', false, false, false),
+  ('app.org_check_permissions(uuid, text[])', false, false, false),
+  ('app.org_onboarding_step_keys()', false, false, false),
+  ('app.org_required_onboarding_steps()', false, false, false)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('public', 'app') and p.proname like 'org\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every organizations function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.organization_settings'), ('public.organization_onboarding_steps'),
+                ('public.organization_closure_requests'), ('public.verification_requests')) as t(tbl)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv in ('select', 'insert', 'update'))),
+  null::text[], 'anon holds no table privilege; members hold select, insert and update, the operations their policies allow');
+select tests.authenticate_as_anon();
+select throws_ok(format($$select public.org_set_plan_code(%L, 'pro')$$, :'org_a'), '42501', null, 'anonymous callers cannot change a plan code');
+select throws_ok(format($$select public.org_set_verified(%L, now())$$, :'org_a'), '42501', null, 'anonymous callers cannot verify an organization');
+select throws_ok($$select count(*) from public.organization_settings$$, '42501', null, 'anonymous callers cannot read settings');
+select tests.clear_auth();
+-- The second line of defence: an anonymous caller has no uid, like the worker, yet is refused by name.
+grant execute on function public.org_complete_closure(uuid, uuid) to anon;
+select tests.authenticate_as_anon();
+select throws_ok(format($$select public.org_complete_closure(%L, %L)$$, gen_random_uuid(), gen_random_uuid()), '42501',
+  'FORBIDDEN: platform admin required', 'org_complete_closure refuses anonymous callers even with a stray grant');
+select tests.clear_auth();
+revoke execute on function public.org_complete_closure(uuid, uuid) from anon;
 
 select * from finish();
 rollback;

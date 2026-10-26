@@ -408,6 +408,31 @@ create policy stock_reservations_select_viewers on public.stock_reservations for
 create policy low_stock_alerts_select_viewers on public.low_stock_alerts for select to authenticated
   using (app.has_permission(organization_id, 'inventory.view') and app.has_branch_access(organization_id, location_id));
 
+-- Table privileges. Nothing here is public (storefronts ask inventory_public_availability), so anon
+-- holds none; members hold select only, the one operation their policies govern. Supabase's default
+-- privileges would otherwise hand anon and authenticated every privilege on every table and sequence,
+-- leaving RLS as the only barrier. The identity columns' sequences need no grant: inserts into an
+-- identity column do not check sequence privileges, and only the definer functions insert.
+revoke all on public.inventory_settings, public.stock_levels, public.batches, public.batch_stock, public.stock_movements,
+  public.cost_layers, public.serial_numbers, public.stock_transfers, public.stock_transfer_lines,
+  public.stock_reservations, public.low_stock_alerts
+from anon, authenticated;
+grant select on public.inventory_settings, public.stock_levels, public.batches, public.batch_stock, public.stock_movements,
+  public.cost_layers, public.serial_numbers, public.stock_transfers, public.stock_transfer_lines,
+  public.stock_reservations, public.low_stock_alerts
+to authenticated;
+do $$
+declare v_seq text;
+begin
+  foreach v_seq in array array[
+    pg_get_serial_sequence('public.stock_movements', 'seq'),
+    pg_get_serial_sequence('public.cost_layers', 'seq'),
+    pg_get_serial_sequence('public.stock_reservations', 'seq')]
+  loop
+    execute format('revoke all on sequence %s from anon, authenticated', v_seq);
+  end loop;
+end $$;
+
 -- -----------------------------------------------------------------------------
 -- Helpers (app schema, executed only by the functions below)
 -- -----------------------------------------------------------------------------

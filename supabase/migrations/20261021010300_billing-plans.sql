@@ -1039,25 +1039,39 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Grants: manager commands and member reads to authenticated; job and payment commands to the service
--- role and to authenticated too, because platform admins run them from the request-scoped client and
--- each of those functions rejects everyone else with FORBIDDEN (app.billing_is_admin_or_service).
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function to anon,
+-- authenticated and service_role directly (not through PUBLIC), so every function is revoked from all
+-- of them by name and granted back to exactly its callers; supabase/tests/billing-plans.sql checks
+-- the matrix. Only the proration preview is for visitors (the pricing page): it computes numbers from
+-- its arguments and reads nothing.
+-- Manager commands and member reads go to authenticated (each checks billing.manage or membership
+-- inside) and to the service role (event handlers, jobs and other modules' entitlement checks). The
+-- job, payment and plan-admin commands go to the service role and to authenticated too, because
+-- platform admins run them from the request-scoped client; each of them rejects everyone else with
+-- FORBIDDEN (app.billing_is_admin_or_service).
 -- -----------------------------------------------------------------------------
-revoke all on function app.billing_log_change(public.subscriptions, text, text, text, bigint, timestamptz, text) from public;
-revoke all on function app.billing_issue_invoice(uuid, uuid, text, timestamptz, timestamptz, bigint, char, timestamptz) from public;
-revoke all on function app.billing_count_table(text, text[], text, uuid, timestamptz) from public;
-revoke all on function app.billing_count(text, uuid, timestamptz) from public;
-revoke all on function app.billing_plan_json(text) from public;
+revoke all on function
+  public.billing_proration(bigint, bigint, timestamptz, timestamptz, timestamptz),
+  public.billing_start_subscription(uuid, text, text, text, text),
+  public.billing_change_plan(uuid, text, boolean, integer, text),
+  public.billing_cancel_subscription(uuid, integer, text),
+  public.billing_usage(uuid, text[]),
+  public.billing_subscription(uuid),
+  public.billing_entitlements(uuid),
+  public.billing_report_limit_reached(uuid, text, integer, integer, text),
+  public.billing_admin_override_subscription(uuid, text, text, text, text),
+  public.billing_admin_update_plan(jsonb),
+  public.billing_due_subscriptions(timestamptz, integer),
+  public.billing_renew_subscription(uuid, text, timestamptz),
+  public.billing_mark_past_due(uuid, integer, text),
+  public.billing_recover_subscription(uuid, text),
+  public.billing_record_platform_payment(uuid, uuid, uuid, uuid, bigint, char, timestamptz, text),
+  public.billing_attach_invoice_pdf(uuid, uuid)
+from public, anon, authenticated, service_role;
 
-revoke all on function public.billing_start_subscription(uuid, text, text, text, text) from public;
-revoke all on function public.billing_change_plan(uuid, text, boolean, integer, text) from public;
-revoke all on function public.billing_cancel_subscription(uuid, integer, text) from public;
-revoke all on function public.billing_usage(uuid, text[]) from public;
-revoke all on function public.billing_subscription(uuid) from public;
-revoke all on function public.billing_entitlements(uuid) from public;
-revoke all on function public.billing_report_limit_reached(uuid, text, integer, integer, text) from public;
-revoke all on function public.billing_admin_override_subscription(uuid, text, text, text, text) from public;
-revoke all on function public.billing_admin_update_plan(jsonb) from public;
+grant execute on function public.billing_proration(bigint, bigint, timestamptz, timestamptz, timestamptz)
+to anon, authenticated, service_role;
+
 grant execute on function
   public.billing_start_subscription(uuid, text, text, text, text),
   public.billing_change_plan(uuid, text, boolean, integer, text),
@@ -1067,16 +1081,7 @@ grant execute on function
   public.billing_entitlements(uuid),
   public.billing_report_limit_reached(uuid, text, integer, integer, text),
   public.billing_admin_override_subscription(uuid, text, text, text, text),
-  public.billing_admin_update_plan(jsonb)
-to authenticated, service_role;
-
-revoke all on function public.billing_due_subscriptions(timestamptz, integer) from public;
-revoke all on function public.billing_renew_subscription(uuid, text, timestamptz) from public;
-revoke all on function public.billing_mark_past_due(uuid, integer, text) from public;
-revoke all on function public.billing_recover_subscription(uuid, text) from public;
-revoke all on function public.billing_record_platform_payment(uuid, uuid, uuid, uuid, bigint, char, timestamptz, text) from public;
-revoke all on function public.billing_attach_invoice_pdf(uuid, uuid) from public;
-grant execute on function
+  public.billing_admin_update_plan(jsonb),
   public.billing_due_subscriptions(timestamptz, integer),
   public.billing_renew_subscription(uuid, text, timestamptz),
   public.billing_mark_past_due(uuid, integer, text),
@@ -1084,6 +1089,22 @@ grant execute on function
   public.billing_record_platform_payment(uuid, uuid, uuid, uuid, bigint, char, timestamptz, text),
   public.billing_attach_invoice_pdf(uuid, uuid)
 to authenticated, service_role;
+
+-- Helpers run only inside the definer functions above (as their owner), except the two pure
+-- arithmetic helpers the invoker-rights proration preview calls with the visitor's rights.
+revoke all on function
+  app.billing_is_service(), app.billing_can_manage(uuid), app.billing_is_member_or_service(uuid),
+  app.billing_is_admin_or_service(), app.billing_fallback_plan(), app.billing_iso(timestamptz),
+  app.billing_add_cycle(timestamptz, text), app.billing_days_ceil(timestamptz, timestamptz),
+  app.billing_share(bigint, integer, integer), app.billing_tax_minor(bigint), app.billing_plan_price(public.plans, text),
+  app.billing_transition(text, text), app.billing_change_reason(text), app.billing_change_notifies(text),
+  app.billing_log_change(public.subscriptions, text, text, text, bigint, timestamptz, text),
+  app.billing_issue_invoice(uuid, uuid, text, timestamptz, timestamptz, bigint, char, timestamptz),
+  app.billing_plan_json(text), app.billing_write_json(public.subscriptions, public.billing_invoices, boolean),
+  app.billing_count_table(text, text[], text, uuid, timestamptz), app.billing_count(text, uuid, timestamptz)
+from public, anon, authenticated, service_role;
+grant execute on function app.billing_days_ceil(timestamptz, timestamptz), app.billing_share(bigint, integer, integer)
+to anon, authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security: plans are public; tenant tables are readable by billing managers and platform
@@ -1096,7 +1117,17 @@ alter table public.subscriptions enable row level security;
 alter table public.subscription_events enable row level security;
 alter table public.billing_invoices enable row level security;
 
+-- Table privileges. Plans are public by design (the pricing page reads them with the anon client), so
+-- anon keeps select on the three plan tables and nothing else; members keep exactly the operations
+-- their policies allow (plan writes are for platform admins; tenant tables are read-only, written
+-- through the functions above). Supabase's default privileges would otherwise hand anon and
+-- authenticated every privilege, leaving RLS as the only barrier.
+revoke all on public.plans, public.plan_features, public.plan_limits, public.subscriptions,
+  public.subscription_events, public.billing_invoices
+from anon, authenticated;
 grant select on public.plans, public.plan_features, public.plan_limits to anon;
+grant select, insert, update, delete on public.plans, public.plan_features, public.plan_limits to authenticated;
+grant select on public.subscriptions, public.subscription_events, public.billing_invoices to authenticated;
 
 create policy plans_select_all on public.plans for select to anon, authenticated using (true);
 create policy plans_write_platform_admins on public.plans for all to authenticated

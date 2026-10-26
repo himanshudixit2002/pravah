@@ -147,6 +147,18 @@ SQL functions: `notifications_mark_read(uuid[])`, `notifications_mark_all_read()
 
 New permission: `notification.dispatch` (run delivery jobs).
 
+### Grants
+
+Supabase's default privileges grant `EXECUTE` on every new public function, and every privilege on every new table, to `anon`, `authenticated` and `service_role` directly (not through `PUBLIC`). The migration revokes every function and table by name from all of them and grants back exactly its callers; the pgTAP grant matrix lists every `notifications_*` function (an unlisted one fails) and checks the table and column privileges.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| user functions (`notifications_mark_read`, `notifications_mark_all_read`, `notifications_unread_count`, `notifications_register_push_token`, `notifications_unregister_push_token`) | no | execute | no (they act on `auth.uid()` only) |
+| worker functions (`notifications_enqueue`, `notifications_due`, `notifications_member_user_ids`, `notifications_user_contacts`, `notifications_user_by_contact`, `notifications_customer_users`) | no | no | execute (they read contacts and memberships across users and tenants) |
+| `push_tokens`, `notification_preferences` | none | select, insert, update, delete | all (bypasses RLS) |
+| `notifications` | none | select, update of `read_at` only | all |
+| `notification_deliveries` | none | none | all |
+
 ## Events
 
 Published: `NotificationDispatched` (from `notifications_enqueue`, same transaction; the in-memory store publishes through the injected `EventPublisher`).

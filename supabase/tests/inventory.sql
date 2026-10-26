@@ -4,7 +4,7 @@
 -- issues of the last unit: the second is refused; the row lock serialises real concurrency),
 -- reservations, returns at original cost, two-step transfers, low-stock dedupe and settings.
 begin;
-select plan(197);
+select plan(211);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -127,17 +127,29 @@ select throws_ok(format($i$ insert into public.stock_reservations (organization_
   '42501', null, 'A cannot insert B reservations');
 select throws_ok(format($i$ insert into public.low_stock_alerts (organization_id, variant_id, product_id, location_id, unit, on_hand_scaled, reorder_level_scaled) values (%L, %L, %L, %L, 'pcs', 0, 0) $i$, :'org_b', :'v_b', :'p_b', :'main_b'),
   '42501', null, 'A cannot insert B low-stock alerts');
-update public.inventory_settings set allow_negative_stock = false where organization_id = :'org_b'::uuid;
-update public.stock_levels set on_hand_scaled = 1 where organization_id = :'org_b'::uuid;
-update public.batches set batch_number = 'HACKED' where organization_id = :'org_b'::uuid;
-update public.batch_stock set quantity_scaled = 1 where organization_id = :'org_b'::uuid;
-update public.cost_layers set quantity_remaining_scaled = 1 where organization_id = :'org_b'::uuid;
-update public.serial_numbers set status = 'sold' where organization_id = :'org_b'::uuid;
-update public.stock_transfers set notes = 'hacked' where organization_id = :'org_b'::uuid;
-update public.stock_transfer_lines set quantity_scaled = 99 where organization_id = :'org_b'::uuid;
-update public.stock_reservations set status = 'released' where organization_id = :'org_b'::uuid;
-update public.low_stock_alerts set cleared_at = now() where organization_id = :'org_b'::uuid;
-delete from public.stock_reservations where organization_id = :'org_b'::uuid;
+-- Members hold select only (writes go through the functions), so direct writes are refused outright.
+select throws_ok(format($i$ update public.inventory_settings set allow_negative_stock = false where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B settings (no update privilege)');
+select throws_ok(format($i$ update public.stock_levels set on_hand_scaled = 1 where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B stock levels (no update privilege)');
+select throws_ok(format($i$ update public.batches set batch_number = 'HACKED' where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B batches (no update privilege)');
+select throws_ok(format($i$ update public.batch_stock set quantity_scaled = 1 where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B batch stock (no update privilege)');
+select throws_ok(format($i$ update public.cost_layers set quantity_remaining_scaled = 1 where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B cost layers (no update privilege)');
+select throws_ok(format($i$ update public.serial_numbers set status = 'sold' where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B serial numbers (no update privilege)');
+select throws_ok(format($i$ update public.stock_transfers set notes = 'hacked' where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B transfers (no update privilege)');
+select throws_ok(format($i$ update public.stock_transfer_lines set quantity_scaled = 99 where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B transfer lines (no update privilege)');
+select throws_ok(format($i$ update public.stock_reservations set status = 'released' where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B reservations (no update privilege)');
+select throws_ok(format($i$ update public.low_stock_alerts set cleared_at = now() where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot update B low-stock alerts (no update privilege)');
+select throws_ok(format($i$ delete from public.stock_reservations where organization_id = %L $i$, :'org_b'),
+  '42501', null, 'A cannot delete B reservations (no delete privilege)');
 select tests.clear_auth();
 select is((select allow_negative_stock from public.inventory_settings where organization_id = :'org_b'::uuid), true, 'cross-tenant settings update is a no-op');
 select is((select on_hand_scaled from public.stock_levels where organization_id = :'org_b'::uuid and location_id = :'main_b'::uuid), 11000::bigint, 'cross-tenant stock update is a no-op');
@@ -563,6 +575,63 @@ select ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.p
   where n.nspname = 'app' and p.proname like 'inventory\_%'
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))),
   'internal helpers are not executable by API roles');
+-- The named matrix of every public inventory function (an unlisted one fails), so a swap of grants
+-- cannot hide behind the count above.
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.inventory_issue(uuid, uuid, text, uuid, jsonb, boolean, text)', false, true, true),
+  ('public.inventory_receive(uuid, uuid, text, uuid, jsonb, timestamptz)', false, true, true),
+  ('public.inventory_adjust(uuid, uuid, jsonb, text, text, text)', false, true, true),
+  ('public.inventory_reserve(uuid, uuid, text, uuid, jsonb, boolean)', false, true, true),
+  ('public.inventory_stage_reservation(uuid, uuid, text, uuid, jsonb)', false, false, true),
+  ('public.inventory_release(uuid, text, uuid)', false, true, true),
+  ('public.inventory_return(uuid, uuid, text, uuid, text, uuid, jsonb, text)', false, true, true),
+  ('public.inventory_transfer_create(uuid, uuid, uuid, uuid, jsonb, text)', false, true, true),
+  ('public.inventory_transfer_dispatch(uuid, uuid, integer, text)', false, true, true),
+  ('public.inventory_transfer_receive(uuid, uuid, uuid, jsonb, integer)', false, true, true),
+  ('public.inventory_transfer_cancel(uuid, uuid, text, integer)', false, true, true),
+  ('public.inventory_get_transfer(uuid, uuid)', false, true, true),
+  ('public.inventory_list_transfers(uuid, text, uuid, integer, jsonb)', false, true, true),
+  ('public.inventory_set_reorder_level(uuid, uuid, uuid, bigint, text)', false, true, true),
+  ('public.inventory_check_low_stock(uuid, text)', false, true, true),
+  ('public.inventory_get_settings(uuid)', false, true, true),
+  ('public.inventory_update_settings(uuid, text, boolean, integer, integer)', false, true, true),
+  ('public.inventory_list_stock(uuid, uuid, text, boolean, uuid[], integer, jsonb)', false, true, true),
+  ('public.inventory_list_movements(uuid, jsonb, integer, jsonb)', false, true, true),
+  ('public.inventory_valuation(uuid, uuid)', false, true, true),
+  ('public.inventory_expiring_batches(uuid, integer, uuid)', false, true, true),
+  ('public.inventory_list_low_stock(uuid, uuid)', false, true, true),
+  ('public.inventory_lookup_serial(uuid, text, uuid)', false, true, true),
+  ('public.inventory_public_availability(uuid, uuid[])', true, true, true)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname like 'inventory\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every public inventory function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.inventory_settings'), ('public.stock_levels'), ('public.batches'), ('public.batch_stock'),
+                ('public.stock_movements'), ('public.cost_layers'), ('public.serial_numbers'), ('public.stock_transfers'),
+                ('public.stock_transfer_lines'), ('public.stock_reservations'), ('public.low_stock_alerts')) as t(tbl)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv = 'select')),
+  null::text[], 'anon holds no table privilege; members hold select only, the operation their policies govern');
+select is(
+  (select array_agg(r.role || ' ' || s.seq || ' ' || p.priv order by s.seq, r.role, p.priv)
+   from (values (pg_get_serial_sequence('public.stock_movements', 'seq')), (pg_get_serial_sequence('public.cost_layers', 'seq')),
+                (pg_get_serial_sequence('public.stock_reservations', 'seq'))) as s(seq)
+   cross join (values ('usage'), ('select'), ('update')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_sequence_privilege(r.role, s.seq, p.priv)),
+  null::text[], 'API roles hold no privilege on the identity sequences');
 
 select * from finish();
 rollback;

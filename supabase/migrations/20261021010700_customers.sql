@@ -1184,9 +1184,9 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- Grants. Supabase's default privileges grant EXECUTE on every new public function to anon and
--- authenticated directly (not through PUBLIC), so each function is revoked from all three and granted
--- back to exactly the roles meant to call it.
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function to anon,
+-- authenticated and service_role directly (not through PUBLIC), so each function is revoked from all
+-- of them and granted back to exactly the roles meant to call it.
 -- -----------------------------------------------------------------------------
 revoke all on function
   public.customers_create(uuid, uuid, jsonb, text, text),
@@ -1203,7 +1203,7 @@ revoke all on function
   public.customers_link_by_qr(uuid, uuid, text),
   public.customers_confirm_link(uuid, text, text),
   public.customers_my_linked_businesses()
-from public, anon, authenticated;
+from public, anon, authenticated, service_role;
 -- members (permission checked inside) and the worker
 grant execute on function
   public.customers_create(uuid, uuid, jsonb, text, text),
@@ -1216,7 +1216,7 @@ grant execute on function
   public.customers_in_segment(uuid, uuid),
   public.customers_facts(uuid, uuid)
 to authenticated, service_role;
--- the signed-in customer
+-- the signed-in customer: both act on auth.uid() only, so the service role has no use for them
 grant execute on function
   public.customers_confirm_link(uuid, text, text),
   public.customers_my_linked_businesses()
@@ -1239,8 +1239,8 @@ revoke all on function
   app.customers_single_default_address(),
   app.customer_segments_guard(),
   app.customer_segments_validate()
-from public, anon, authenticated;
-revoke all on app.customer_segment_facts from public, anon, authenticated;
+from public, anon, authenticated, service_role;
+revoke all on app.customer_segment_facts from public, anon, authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security
@@ -1253,12 +1253,8 @@ alter table public.customer_segments enable row level security;
 alter table public.customer_link_verifications enable row level security;
 alter table public.customer_contacts_verified enable row level security;
 
--- Nothing here is public: anonymous callers get no table privileges at all (Supabase's default
--- privileges would otherwise hand them every privilege, leaving RLS as the only barrier).
-revoke all on public.customers, public.customer_addresses, public.customer_stats, public.customer_invoice_balances,
-  public.customer_segments, public.customer_link_verifications, public.customer_contacts_verified from anon;
-
 -- customers: members with customer.view read; customer.manage writes; a linked user reads their own row.
+-- No delete policy: customers are soft-deleted.
 create policy customers_select_members_or_owner on public.customers for select to authenticated
   using (app.has_permission(organization_id, 'customer.view') or user_id = auth.uid());
 create policy customers_insert_managers on public.customers for insert to authenticated
@@ -1266,8 +1262,6 @@ create policy customers_insert_managers on public.customers for insert to authen
 create policy customers_update_managers on public.customers for update to authenticated
   using (app.has_permission(organization_id, 'customer.manage'))
   with check (app.has_permission(organization_id, 'customer.manage'));
--- no delete policy: customers are soft-deleted
-revoke delete on public.customers from authenticated;
 
 create policy customer_addresses_select_members on public.customer_addresses for select to authenticated
   using (app.has_permission(organization_id, 'customer.view'));
@@ -1279,11 +1273,9 @@ create policy customer_addresses_write_managers on public.customer_addresses for
 create policy customer_stats_select_members_or_owner on public.customer_stats for select to authenticated
   using (app.has_permission(organization_id, 'customer.view')
          or exists (select 1 from public.customers c where c.id = customer_id and c.user_id = auth.uid()));
-revoke insert, update, delete on public.customer_stats from authenticated;
 
 create policy customer_invoice_balances_select_members on public.customer_invoice_balances for select to authenticated
   using (app.has_permission(organization_id, 'customer.view'));
-revoke insert, update, delete on public.customer_invoice_balances from authenticated;
 
 -- segments are soft-deleted (deleted_at): rewards and notifications reference them by id and key.
 create policy customer_segments_select_members on public.customer_segments for select to authenticated
@@ -1293,16 +1285,24 @@ create policy customer_segments_insert_managers on public.customer_segments for 
 create policy customer_segments_update_managers on public.customer_segments for update to authenticated
   using (app.has_permission(organization_id, 'customer.manage'))
   with check (app.has_permission(organization_id, 'customer.manage'));
-revoke delete on public.customer_segments from authenticated;
 
 -- verifications: the owner may read the safe columns; the hash and the full contact never leave; all
 -- writes go through the functions.
 create policy customer_link_verifications_select_owner on public.customer_link_verifications for select to authenticated
   using (user_id = auth.uid());
-revoke all on public.customer_link_verifications from authenticated;
-grant select (id, user_id, contact_type, contact_masked, expires_at, attempts, max_attempts, verified_at, created_at)
-  on public.customer_link_verifications to authenticated;
 
 create policy customer_contacts_verified_select_owner on public.customer_contacts_verified for select to authenticated
   using (user_id = auth.uid());
-revoke insert, update, delete on public.customer_contacts_verified from authenticated;
+
+-- Table privileges. Nothing here is public: anonymous callers get no table privileges at all
+-- (Supabase's default privileges would otherwise hand anon and authenticated every privilege, leaving
+-- RLS as the only barrier). Members keep exactly the operations their policies allow. Revoking a table
+-- privilege also drops its column grants, so the safe-column grant on verifications comes after it.
+revoke all on public.customers, public.customer_addresses, public.customer_stats, public.customer_invoice_balances,
+  public.customer_segments, public.customer_link_verifications, public.customer_contacts_verified
+from anon, authenticated;
+grant select, insert, update on public.customers, public.customer_segments to authenticated;
+grant select, insert, update, delete on public.customer_addresses to authenticated;
+grant select on public.customer_stats, public.customer_invoice_balances, public.customer_contacts_verified to authenticated;
+grant select (id, user_id, contact_type, contact_masked, expires_at, attempts, max_attempts, verified_at, created_at)
+  on public.customer_link_verifications to authenticated;

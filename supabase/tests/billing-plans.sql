@@ -2,7 +2,7 @@
 -- formula against the TypeScript fixed example, the status machine, dunning and payments.
 -- Fixtures are built as superuser and ids captured with \gset so they survive role switches.
 begin;
-select plan(215);
+select plan(222);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -99,11 +99,14 @@ values ('vip', 'VIP', 0, 0, 30, false, 99);
 -- -----------------------------------------------------------------------------
 -- Owner A starts Growth monthly; owner B starts Starter with a Pro trial
 -- -----------------------------------------------------------------------------
+-- The cycle helper is internal (members cannot execute it), so the expected period end is computed
+-- before the role switch; now() is the transaction's start time, the same inside the function.
+select app.billing_add_cycle(now(), 'month') as month_end_a \gset
 select tests.authenticate_as(:'owner_a'::uuid);
 select public.billing_start_subscription(:'org_a'::uuid, 'growth', 'month', null, 'corr-start-a') as start_a \gset
 select is(:'start_a'::jsonb -> 'subscription' ->> 'status', 'active', 'A: paid plan starts active');
 select is(:'start_a'::jsonb -> 'subscription' ->> 'plan_code', 'growth', 'A: on growth');
-select is((:'start_a'::jsonb -> 'subscription' ->> 'current_period_end')::timestamptz, app.billing_add_cycle(now(), 'month'), 'A: monthly period');
+select is((:'start_a'::jsonb -> 'subscription' ->> 'current_period_end')::timestamptz, :'month_end_a'::timestamptz, 'A: monthly period');
 select is((:'start_a'::jsonb -> 'invoice' ->> 'amount_minor')::bigint, 99900::bigint, 'A: first invoice for the full month');
 select is((:'start_a'::jsonb -> 'invoice' ->> 'tax_minor')::bigint, 17982::bigint, 'A: GST on the invoice');
 select is((:'start_a'::jsonb -> 'invoice' ->> 'total_minor')::bigint, 117882::bigint, 'A: invoice total includes GST');
@@ -149,9 +152,9 @@ select throws_ok(format($f$insert into public.subscription_events (subscription_
   values (%L::uuid, %L::uuid, 'started', 'pro', 'registration')$f$, :'sub_b', :'org_b'), '42501', null, 'A cannot insert B subscription events');
 select throws_ok(format($f$insert into public.billing_invoices (organization_id, subscription_id, number, period_start, period_end, amount_minor, tax_minor, total_minor, due_at)
   values (%L::uuid, %L::uuid, 'X/1', now(), now() + interval '1 day', 1, 0, 1, now())$f$, :'org_b', :'sub_b'), '42501', null, 'A cannot insert B invoices');
-update public.subscriptions set plan_code = 'pro' where organization_id = :'org_b'::uuid;
-update public.subscriptions set plan_code = 'pro' where organization_id = :'org_a'::uuid;
-update public.billing_invoices set status = 'paid' where id = :'inv_a1'::uuid;
+select throws_ok(format($f$update public.subscriptions set plan_code = 'pro' where organization_id = %L::uuid$f$, :'org_b'), '42501', null, 'A holds no update privilege on subscriptions (B)');
+select throws_ok(format($f$update public.subscriptions set plan_code = 'pro' where organization_id = %L::uuid$f$, :'org_a'), '42501', null, 'members hold no update privilege on their own subscription');
+select throws_ok(format($f$update public.billing_invoices set status = 'paid' where id = %L::uuid$f$, :'inv_a1'), '42501', null, 'members hold no update privilege on invoices');
 select throws_ok($$insert into public.plans (code, name, price_month_minor, price_year_minor) values ('hack', 'Hack', 0, 0)$$, '42501', null, 'members cannot create plans');
 select throws_ok($$insert into public.plan_features (plan_code, feature_key) values ('starter', 'api_access')$$, '42501', null, 'members cannot add plan features');
 select throws_ok($$insert into public.plan_limits (plan_code, limit_key, max_value) values ('starter', 'staff', 999)$$, '42501', null, 'members cannot add plan limits');
@@ -382,6 +385,81 @@ select throws_ok(format($f$update public.subscriptions set current_period_end = 
 select throws_ok(format($f$insert into public.subscriptions (organization_id, plan_code, status, billing_cycle, current_period_start, current_period_end)
   values (%L::uuid, 'pro', 'active', 'month', now(), now() + interval '1 month')$f$, :'org_a'), '23505', null, 'one subscription per organization');
 select is((select count(*) from public.subscription_events where subscription_id = :'sub_a'::uuid), 12::bigint, 'A history is complete');
+
+-- -----------------------------------------------------------------------------
+-- Grants. Supabase's default privileges hand anon, authenticated and service_role EXECUTE on every
+-- new function and every privilege on every new table, so the migration revokes each by name and
+-- grants back exactly its callers. The matrix lists every billing function; an unlisted one fails.
+-- -----------------------------------------------------------------------------
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.billing_proration(bigint, bigint, timestamptz, timestamptz, timestamptz)', true, true, true),
+  ('public.billing_start_subscription(uuid, text, text, text, text)', false, true, true),
+  ('public.billing_change_plan(uuid, text, boolean, integer, text)', false, true, true),
+  ('public.billing_cancel_subscription(uuid, integer, text)', false, true, true),
+  ('public.billing_usage(uuid, text[])', false, true, true),
+  ('public.billing_subscription(uuid)', false, true, true),
+  ('public.billing_entitlements(uuid)', false, true, true),
+  ('public.billing_report_limit_reached(uuid, text, integer, integer, text)', false, true, true),
+  ('public.billing_admin_override_subscription(uuid, text, text, text, text)', false, true, true),
+  ('public.billing_admin_update_plan(jsonb)', false, true, true),
+  ('public.billing_due_subscriptions(timestamptz, integer)', false, true, true),
+  ('public.billing_renew_subscription(uuid, text, timestamptz)', false, true, true),
+  ('public.billing_mark_past_due(uuid, integer, text)', false, true, true),
+  ('public.billing_recover_subscription(uuid, text)', false, true, true),
+  ('public.billing_record_platform_payment(uuid, uuid, uuid, uuid, bigint, char, timestamptz, text)', false, true, true),
+  ('public.billing_attach_invoice_pdf(uuid, uuid)', false, true, true),
+  ('app.billing_days_ceil(timestamptz, timestamptz)', true, true, true),
+  ('app.billing_share(bigint, integer, integer)', true, true, true),
+  ('app.billing_is_service()', false, false, false),
+  ('app.billing_can_manage(uuid)', false, false, false),
+  ('app.billing_is_member_or_service(uuid)', false, false, false),
+  ('app.billing_is_admin_or_service()', false, false, false),
+  ('app.billing_fallback_plan()', false, false, false),
+  ('app.billing_iso(timestamptz)', false, false, false),
+  ('app.billing_add_cycle(timestamptz, text)', false, false, false),
+  ('app.billing_tax_minor(bigint)', false, false, false),
+  ('app.billing_plan_price(public.plans, text)', false, false, false),
+  ('app.billing_transition(text, text)', false, false, false),
+  ('app.billing_change_reason(text)', false, false, false),
+  ('app.billing_change_notifies(text)', false, false, false),
+  ('app.billing_log_change(public.subscriptions, text, text, text, bigint, timestamptz, text)', false, false, false),
+  ('app.billing_issue_invoice(uuid, uuid, text, timestamptz, timestamptz, bigint, char, timestamptz)', false, false, false),
+  ('app.billing_plan_json(text)', false, false, false),
+  ('app.billing_write_json(public.subscriptions, public.billing_invoices, boolean)', false, false, false),
+  ('app.billing_count_table(text, text[], text, uuid, timestamptz)', false, false, false),
+  ('app.billing_count(text, uuid, timestamptz)', false, false, false)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname in ('public', 'app') and p.proname like 'billing\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every billing-plans function');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.plans', array['select'], array['select', 'insert', 'update', 'delete']),
+                ('public.plan_features', array['select'], array['select', 'insert', 'update', 'delete']),
+                ('public.plan_limits', array['select'], array['select', 'insert', 'update', 'delete']),
+                ('public.subscriptions', array[]::text[], array['select']),
+                ('public.subscription_events', array[]::text[], array['select']),
+                ('public.billing_invoices', array[]::text[], array['select'])) as t(tbl, anon_privs, member_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv)
+         <> (p.priv = any (case when r.role = 'anon' then t.anon_privs else t.member_privs end))),
+  null::text[], 'anon reads the plan tables only; members hold exactly the operations their policies allow');
+select tests.authenticate_as_anon();
+select is((public.billing_proration(30000, 100000, '2026-01-01T00:00:00Z', '2026-01-31T00:00:00Z', '2026-01-16T00:00:00Z') ->> 'totalDays')::integer, 30,
+  'visitors can preview proration (pricing page)');
+select throws_ok(format($f$select public.billing_record_platform_payment(%L::uuid, null, %L::uuid, gen_random_uuid(), 1, 'INR', now())$f$, :'org_a', :'sub_a'),
+  '42501', null, 'anon cannot record a platform payment');
+select tests.clear_auth();
 
 select * from finish();
 rollback;

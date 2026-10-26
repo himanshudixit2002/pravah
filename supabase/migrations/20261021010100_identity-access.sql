@@ -515,22 +515,29 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- Grants: user-facing functions to authenticated, worker functions to service_role only.
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function to anon,
+-- authenticated and service_role directly (not through PUBLIC), so each function is revoked from all
+-- of them by name and granted back to exactly its callers; supabase/tests/identity-access.sql checks
+-- the matrix.
 -- -----------------------------------------------------------------------------
-revoke all on function public.identity_register_user(text, text, text, text, text, text) from public;
-revoke all on function public.identity_record_login(text, text, text, text, text) from public;
-revoke all on function public.identity_revoke_session(uuid) from public;
-revoke all on function public.identity_revoke_other_sessions(text) from public;
-revoke all on function public.identity_request_deletion(text) from public;
-revoke all on function public.identity_cancel_deletion(text) from public;
-revoke all on function public.identity_request_data_export() from public;
-revoke all on function public.identity_due_deletions(timestamptz, integer) from public;
-revoke all on function public.identity_finalize_deletion(uuid) from public;
-revoke all on function app.identity_require_user() from public;
-revoke all on function app.identity_iso(timestamptz) from public;
-revoke all on function public.handle_new_user() from public;
-revoke all on function public.handle_user_updated() from public;
+revoke all on function
+  public.identity_register_user(text, text, text, text, text, text),
+  public.identity_record_login(text, text, text, text, text),
+  public.identity_revoke_session(uuid),
+  public.identity_revoke_other_sessions(text),
+  public.identity_request_deletion(text),
+  public.identity_cancel_deletion(text),
+  public.identity_request_data_export(),
+  public.identity_due_deletions(timestamptz, integer),
+  public.identity_finalize_deletion(uuid),
+  public.handle_new_user(),
+  public.handle_user_updated(),
+  app.identity_require_user(),
+  app.identity_iso(timestamptz),
+  app.identity_protect_profile_columns()
+from public, anon, authenticated, service_role;
 
+-- The signed-in user: every function acts on auth.uid() only (the service role has no user).
 grant execute on function
   public.identity_register_user(text, text, text, text, text, text),
   public.identity_record_login(text, text, text, text, text),
@@ -539,14 +546,16 @@ grant execute on function
   public.identity_request_deletion(text),
   public.identity_cancel_deletion(text),
   public.identity_request_data_export()
-to authenticated, service_role;
+to authenticated;
 
+-- The deletion sweeper (scheduled job, service role) only.
 grant execute on function
   public.identity_due_deletions(timestamptz, integer),
   public.identity_finalize_deletion(uuid)
 to service_role;
 
-grant execute on function app.identity_require_user(), app.identity_iso(timestamptz) to authenticated, service_role;
+-- handle_new_user / handle_user_updated and the column guard run as triggers, which need no EXECUTE
+-- grant; app.identity_require_user / app.identity_iso run only inside the definer functions above.
 
 -- -----------------------------------------------------------------------------
 -- Row Level Security: users see and edit only their own rows; platform admins read everything;
@@ -577,3 +586,11 @@ create policy data_export_jobs_select_own on public.data_export_jobs for select 
 create policy data_export_jobs_insert_own on public.data_export_jobs for insert to authenticated
   with check (user_id = auth.uid() and status = 'queued');
 -- Updates (status transitions) belong to the worker: service role only, no policy.
+
+-- Table privileges: nothing here is public, so anon holds none (Supabase's default privileges would
+-- otherwise hand it every privilege, leaving RLS as the only barrier). Users keep exactly the
+-- operations their policies allow.
+revoke all on public.user_profiles, public.user_sessions, public.data_export_jobs from anon, authenticated;
+grant select, update on public.user_profiles to authenticated;
+grant select, insert, update on public.user_sessions to authenticated;
+grant select, insert on public.data_export_jobs to authenticated;

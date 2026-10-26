@@ -205,6 +205,22 @@ function (`app.catalog_is_anonymous`, also for the `anon` role without a JWT), o
 pure ones (`catalog_tiers_valid`, `catalog_tiers_within`, `catalog_canonical_options`,
 `catalog_variant_name`, `catalog_merge_axes`, ...) are.
 
+### Grants
+
+Supabase's default privileges grant `EXECUTE` on every new public function, and every privilege on
+every new table, to `anon`, `authenticated` and `service_role` directly (not through `PUBLIC`), so
+everything is revoked by name and granted back to exactly its callers. The pgTAP grant matrix lists
+every `catalog_*` function in `public` and `app` (an unlisted one fails) and checks the table
+privileges.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| the twelve `public.catalog_*` functions | no (also refused inside) | execute (permissions checked inside) | execute (service context) |
+| `app.catalog_require`, `catalog_free_product_slug`, `catalog_category_name_path`, `catalog_product_json`, `catalog_collection_json`, `catalog_snapshot_json` | no | execute (the invoker read functions call them on rows RLS let through) | execute |
+| write helpers, the tree lock, `catalog_is_anonymous` and the guard triggers | no | no | no |
+| pure helpers (`catalog_slugify`, `catalog_error_code`, tier, option and search-vector helpers) | execute (PUBLIC: constraints and the generated column use them) | execute | execute |
+| all six tables | none | select, insert, update, delete (the operations the policies govern) | all (bypasses RLS) |
+
 ## Concurrency and idempotency
 
 | Write | Guard |

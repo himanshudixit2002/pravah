@@ -1,0 +1,47 @@
+# What the anonymous role (the public anon key) may intentionally reach in schema public.
+# scripts/audit-grants.sh fails on any anon privilege that is not listed here.
+#
+# One entry per line: kind | object | privileges | reason
+#   kind        function, table (tables, views, materialized views) or sequence
+#   object      a function as regprocedure prints it with search_path = pg_catalog
+#               (schema.name(type,type), no spaces after commas); otherwise schema.name
+#   privileges  EXECUTE for functions; for tables a comma list of SELECT, INSERT, UPDATE, DELETE,
+#               TRUNCATE, REFERENCES, TRIGGER, MAINTAIN (column grants count as the privilege)
+#   reason      why visitors need it, and that it returns public fields only (required)
+# Add an entry only together with the migration that grants it and a pgTAP test proving the function
+# returns public fields only.
+
+# --- functions -------------------------------------------------------------------------------------
+function | public.org_slug_available(text) | EXECUTE | sign-up and onboarding forms check whether a slug is taken; returns a boolean only
+function | public.org_public_profile(text) | EXECUTE | storefront profile of an active organization: public columns and active branches only (ADR-0006)
+function | public.billing_proration(bigint,bigint,timestamp with time zone,timestamp with time zone,timestamp with time zone) | EXECUTE | pricing page previews proration; computes from its arguments and reads no table
+function | public.inventory_public_availability(uuid,uuid[]) | EXECUTE | storefront in-stock flags for listed variants of active organizations; booleans, never quantities
+function | public.files_public_ref(uuid) | EXECUTE | resolves a public, ready file to its storage reference; private files resolve to nothing
+function | public.tax_rate_for(text,date) | EXECUTE | GST rate lookup on public reference data (rate schedule by HSN/SAC)
+function | public.tax_suggest_hsn(text,integer) | EXECUTE | HSN/SAC search on the public HSN master
+function | public.platform_public_settings() | EXECUTE | settings rows flagged is_public only (support contacts, trial length, banner)
+function | public.marketplace_storefront_public(text) | EXECUTE | marketplace storefront read model of a listed business
+function | public.marketplace_list_directory(double precision,double precision,double precision,text[],text,boolean,boolean,boolean,numeric,text,integer,jsonb) | EXECUTE | marketplace directory of listed businesses
+function | public.marketplace_search(text,text[],double precision,double precision,double precision,text[],text,boolean,boolean,boolean,numeric,text,integer,jsonb) | EXECUTE | marketplace search over the public read models
+function | public.marketplace_suggest(text,integer) | EXECUTE | marketplace search suggestions from the public read models
+function | public.marketplace_category_counts(jsonb) | EXECUTE | marketplace category counts of listed businesses
+function | public.marketplace_product_public(text,text) | EXECUTE | public product page from the public_products read model
+function | public.marketplace_business_products(uuid,integer,jsonb) | EXECUTE | published products of a listed business from the public read model
+function | public.marketplace_sitemap(text,integer,jsonb) | EXECUTE | sitemap entries for listed businesses and published products
+function | public.marketplace_public_announcements(uuid,integer,jsonb) | EXECUTE | announcements a business published to everyone
+function | public.reviews_list_public(text,uuid,text,timestamp with time zone,uuid,integer,integer,integer) | EXECUTE | published reviews of a public subject with masked reviewer names
+function | public.reviews_get_public(uuid) | EXECUTE | one published review with a masked reviewer name
+
+# --- tables ----------------------------------------------------------------------------------------
+table | public.plans | SELECT | pricing page lists plans with the anon client (RLS: select for anon)
+table | public.plan_features | SELECT | pricing page lists what each plan unlocks
+table | public.plan_limits | SELECT | pricing page lists each plan's limits
+table | public.hsn_master | SELECT | public HSN/SAC reference data; column grant without the audit columns
+table | public.gst_rate_schedule | SELECT | public GST rate reference data; column grant without the audit columns
+table | public.platform_categories | SELECT | marketplace category list shown to every visitor
+table | public.rating_aggregates | SELECT | public rating numbers about public subjects
+table | public.business_directory | SELECT | marketplace read model; column grant, rows limited to listed businesses by RLS
+table | public.public_products | SELECT | marketplace read model of published products; column grant
+table | public.live_offers | SELECT | marketplace read model of active public offers; column grant
+table | public.winner_ticker | SELECT | marketplace read model of announced winners with masked names; column grant
+table | public.business_ratings | SELECT | marketplace read model of business ratings; column grant
