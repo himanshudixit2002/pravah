@@ -52,7 +52,9 @@ export {
   type HeadSettlement,
   type Settlement,
   type SettlementHeads,
+  type SettlementInput,
 } from './domain/gst-set-off';
+export { LEDGER_CURRENCY, requireLedgerCurrency } from './domain/ledger-currency';
 export { compareLedgerEntries } from './domain/ledger-order';
 export { reversalPlaceholder, type LedgerReversal } from './domain/ledger-reversal';
 export {
@@ -251,8 +253,9 @@ export {
   requireReportAccess,
 } from './application/support';
 
-// Infrastructure: in-memory and Supabase adapters and the composition helpers. The contract suites in
-// infrastructure/__contracts__ import Vitest and stay out of the public API (wave-1 rule).
+// Infrastructure: in-memory and Supabase adapters and the composition helpers. The contract suites
+// (`taxCalculatorContract` and the repository suites) import Vitest, so they stay out of this runtime
+// entry (wave-1 rule) and are published for test code as `@pravah/tax/testing`.
 export {
   createDefaultTaxRegimeRegistry,
   createInMemoryTax,

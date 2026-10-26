@@ -1,5 +1,6 @@
 import { suggestHsn, type HsnEntry } from '../../domain/hsn';
 import { previousDay } from '../../domain/iso-date';
+import { LEDGER_CURRENCY } from '../../domain/ledger-currency';
 import { FUNCTIONS, TABLES } from './client';
 
 /** A table row as PostgREST would return it. */
@@ -178,6 +179,12 @@ function normalizeLedgerRow(entry: Row): Row {
 }
 
 function ledgerUpsert(rows: Row[], entry: Row): Row {
+  const currency = entry.currency == null ? LEDGER_CURRENCY : asString(entry.currency);
+  if (currency !== LEDGER_CURRENCY) {
+    throw new Error(
+      `TAX_CURRENCY_MISMATCH: the GST ledger holds INR documents only, got ${currency}`,
+    );
+  }
   const normalized = normalizeLedgerRow(entry);
   const index = rows.findIndex(
     (r) => r.document_type === entry.document_type && r.document_id === entry.document_id,
@@ -230,7 +237,7 @@ function ledgerReverse(rows: Row[], a: Row): boolean {
       igst_minor: 0,
       cess_minor: 0,
       total_minor: 0,
-      currency: a.p_currency ?? 'INR',
+      currency: LEDGER_CURRENCY,
       occurred_at: a.p_occurred_at,
       rate_buckets: [],
       hsn_lines: [],

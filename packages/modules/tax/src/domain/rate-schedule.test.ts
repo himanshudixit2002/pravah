@@ -3,6 +3,8 @@ import { TaxErrors } from './errors';
 import { rateScheduleSeed } from './hsn-master-data';
 import {
   applyRateUpsert,
+  applyRateUpserts,
+  compareRateEntries,
   createRateScheduleEntry,
   findEffectiveRate,
   isEffectiveOn,
@@ -146,5 +148,50 @@ describe('applyRateUpsert', () => {
       },
     );
     expect(result.ok && result.value.entries.map((e) => e.id)).toEqual(['now', 'future']);
+  });
+});
+
+describe('applyRateUpserts', () => {
+  it('applies a batch in order on a copy and returns every saved entry', () => {
+    const existing = [entry({ id: 'old' })];
+    const result = applyRateUpserts(
+      existing,
+      [
+        entry({ id: 'a', rateBasisPoints: 1200n, effectiveFrom: '2026-04-01' }),
+        entry({ id: 'b', rateBasisPoints: 1800n, effectiveFrom: '2026-10-01' }),
+      ],
+      { closePrevious: true },
+    );
+    expect(result.ok && result.value.saved.map((e) => e.id)).toEqual(['a', 'b']);
+    expect(result.ok && result.value.entries.map((e) => [e.id, e.effectiveTo])).toEqual([
+      ['old', '2026-03-31'],
+      ['a', '2026-09-30'],
+      ['b', null],
+    ]);
+    expect(existing).toEqual([entry({ id: 'old' })]);
+  });
+
+  it('stops at the first failing entry and reports it', () => {
+    const existing = [entry({ id: 'old' })];
+    const result = applyRateUpserts(
+      existing,
+      [entry({ id: 'x', hsnSac: '0901' }), entry({ id: 'clash', effectiveFrom: '2020-01-01' })],
+      { closePrevious: false },
+    );
+    expect(!result.ok && result.error.code).toBe(TaxErrors.RateOverlap.code);
+    expect(!result.ok && result.error.details).toMatchObject({
+      hsnSac: '0902',
+      conflictingId: 'old',
+    });
+    expect(existing).toEqual([entry({ id: 'old' })]);
+  });
+
+  it('orders listings by code, start date and id', () => {
+    const sorted = [
+      entry({ id: 'b', effectiveFrom: '2020-01-01' }),
+      entry({ id: 'a', effectiveFrom: '2020-01-01' }),
+      entry({ id: 'c', hsnSac: '0901' }),
+    ].sort(compareRateEntries);
+    expect(sorted.map((e) => e.id)).toEqual(['c', 'a', 'b']);
   });
 });

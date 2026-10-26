@@ -1,5 +1,6 @@
-import { Money } from '@pravah/kernel';
+import { Money, asId } from '@pravah/kernel';
 import { describe, expect, it } from 'vitest';
+import { TaxErrors } from './errors';
 import {
   FIXTURE_CUSTOMER,
   creditNoteIssuedPayload,
@@ -23,11 +24,15 @@ import {
   sumBuckets,
   zeroRatedAsTaxable,
 } from './gst-ledger';
+import { LEDGER_CURRENCY, requireLedgerCurrency } from './ledger-currency';
 import {
   ledgerEntryFromCreditNoteIssued,
   ledgerEntryFromInvoiceIssued,
   ledgerEntryFromVendorBillRecorded,
 } from './ledger-from-events';
+import { compareLedgerEntries } from './ledger-order';
+import { reversalPlaceholder } from './ledger-reversal';
+import { TaxPeriod } from './tax-period';
 
 const GSTIN = '29AAPFU0939F1ZV';
 const EVENT = '55555555-5555-4555-8555-555555555555';
@@ -377,5 +382,56 @@ describe('ledger entries from events', () => {
     expect(isSupplyCategory('b2x')).toBe(false);
     expect(isBucketKind('nil')).toBe(true);
     expect(isBucketKind('zero')).toBe(false);
+  });
+});
+
+describe('ledger rows: currency, voids and order', () => {
+  it('admits rupee documents only', () => {
+    expect(LEDGER_CURRENCY).toBe('INR');
+    expect(requireLedgerCurrency('INR', 'doc-1').ok).toBe(true);
+    expect(requireLedgerCurrency('inr', 'doc-1').ok).toBe(true);
+    const usd = requireLedgerCurrency('USD', 'doc-1');
+    expect(!usd.ok && usd.error).toMatchObject({
+      code: TaxErrors.CurrencyMismatch.code,
+      details: { documentId: 'doc-1', expected: 'INR', got: 'USD' },
+    });
+  });
+
+  it('parks a void as a reversed, zero, exempt row in the void period', () => {
+    const org = asId<'OrganizationId'>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const row = reversalPlaceholder(org, documentRef('invoice', 'inv-9'), {
+      reversedBy: 'void-1',
+      occurredAt: new Date('2026-05-02T04:00:00.000Z'),
+      period: TaxPeriod.unsafe('2026-05'),
+    });
+    expect(row).toMatchObject({
+      id: 'void-1',
+      organizationId: org,
+      documentType: 'invoice',
+      documentId: 'inv-9',
+      documentNumber: 'inv-9',
+      supplyCategory: 'exempt',
+      placeOfSupply: null,
+      rateBuckets: [],
+      hsnLines: [],
+      reversedBy: 'void-1',
+    });
+    expect(isReversed(row)).toBe(true);
+    expect(row.total.equals(Money.zero('INR'))).toBe(true);
+    expect(row.period.toString()).toBe('2026-05');
+  });
+
+  it('orders rows by date, then number, then id', () => {
+    const base = ledgerEntryFromInvoiceIssued(invoiceIssuedPayload(), {
+      eventId: EVENT,
+      counterpartyGstin: null,
+    });
+    const rows = [
+      { ...base, id: 'b', documentNumber: 'INV-2' },
+      { ...base, id: 'a', documentNumber: 'INV-2' },
+      { ...base, id: 'c', documentNumber: 'INV-1' },
+      { ...base, id: 'd', occurredAt: new Date('2026-04-01T00:00:00.000Z') },
+    ].sort(compareLedgerEntries);
+    expect(rows.map((r) => r.id)).toEqual(['d', 'c', 'a', 'b']);
   });
 });

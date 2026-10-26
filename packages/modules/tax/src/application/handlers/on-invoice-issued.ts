@@ -1,7 +1,8 @@
 import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
+import { requireLedgerCurrency } from '../../domain/ledger-currency';
 import { ledgerEntryFromInvoiceIssued } from '../../domain/ledger-from-events';
-import { HANDLER_PREFIX, requireLedgerCurrency, type HandlerDeps } from './support';
+import { HANDLER_PREFIX, type HandlerDeps } from './support';
 
 /** Every issued invoice becomes one output-tax row in the GST ledger for its period. */
 export function createInvoiceIssuedHandler(deps: HandlerDeps) {

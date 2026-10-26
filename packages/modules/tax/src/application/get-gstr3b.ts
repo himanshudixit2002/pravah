@@ -10,7 +10,7 @@ import { TaxPeriod } from '../domain/tax-period';
 import { type GstReportDeps } from './get-gstr1';
 import { parseInput, requireReportAccess } from './support';
 
-/** GSTR-3B (summary return) for one month: outward liability, ITC and per-head set-off. */
+/** GSTR-3B (summary return) for one month: outward liability, ITC and the statutory set-off. */
 export class GetGstr3bQuery {
   constructor(private readonly deps: GstReportDeps) {}
 

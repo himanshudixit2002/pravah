@@ -1,5 +1,6 @@
 import { CommonErrors, err, ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
 import { type DocumentRef, type GstLedgerEntry } from '../../domain/gst-ledger';
+import { requireLedgerCurrency } from '../../domain/ledger-currency';
 import { compareLedgerEntries } from '../../domain/ledger-order';
 import { reversalPlaceholder, type LedgerReversal } from '../../domain/ledger-reversal';
 import { type GstLedgerRepository } from '../../domain/ports';
@@ -10,7 +11,8 @@ const keyOf = (ref: DocumentRef) => `${ref.documentType}:${ref.documentId}`;
 /**
  * Mirrors the SQL functions' semantics: one row per (document type, document id), replays replace the
  * amounts but keep the first id and never clear a reversal, a void before its document parks a
- * reversed placeholder, and a document id recorded for another organization is never overwritten.
+ * reversed placeholder, a document id recorded for another organization is never overwritten, and
+ * only rupee documents get in.
  */
 export class InMemoryGstLedgerRepository implements GstLedgerRepository {
   private readonly rows = new Map<string, GstLedgerEntry>();
@@ -20,6 +22,8 @@ export class InMemoryGstLedgerRepository implements GstLedgerRepository {
   }
 
   upsert(entry: GstLedgerEntry): AsyncResult<GstLedgerEntry> {
+    const currency = requireLedgerCurrency(entry.total.currency.code, entry.documentId);
+    if (!currency.ok) return Promise.resolve(currency);
     const key = keyOf(entry);
     const existing = this.rows.get(key);
     if (existing && existing.organizationId !== entry.organizationId) {

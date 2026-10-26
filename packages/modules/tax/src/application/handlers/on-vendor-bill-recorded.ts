@@ -1,7 +1,8 @@
 import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
+import { requireLedgerCurrency } from '../../domain/ledger-currency';
 import { ledgerEntryFromVendorBillRecorded } from '../../domain/ledger-from-events';
-import { HANDLER_PREFIX, requireLedgerCurrency, type HandlerDeps } from './support';
+import { HANDLER_PREFIX, type HandlerDeps } from './support';
 
 /** Vendor bills are the input-tax side: ITC, or reverse-charge liability plus ITC. */
 export function createVendorBillRecordedHandler(deps: HandlerDeps) {

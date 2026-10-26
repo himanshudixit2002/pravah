@@ -87,6 +87,7 @@ describe('IndianGstCalculator', () => {
     [1200n, 600n, '6'],
     [1800n, 900n, '9'],
     [2800n, 1400n, '14'],
+    [4000n, 2000n, '20'],
   ])('handles the %s bp slab (half %s bp, %s%%)', (rate, halfBp, percent) => {
     const result = run({
       lines: [line({ rateBasisPoints: rate, taxableAmountOrPrice: paise(1_000_000) })],

@@ -74,7 +74,8 @@ create table public.gst_ledger (
   igst_minor bigint not null default 0,
   cess_minor bigint not null default 0,
   total_minor bigint not null,
-  currency char(3) not null default 'INR',
+  -- GST returns are filed in rupees; a foreign-currency row would break every return of its period
+  currency char(3) not null default 'INR' check (currency = 'INR'),
   occurred_at timestamptz not null,
   -- Per combined rate: [{kind, rate_bp, taxable_minor, cgst_minor, sgst_minor, igst_minor, cess_minor}]
   rate_buckets jsonb not null default '[]' check (jsonb_typeof(rate_buckets) = 'array'),
@@ -915,7 +916,8 @@ to authenticated, service_role;
 
 -- One document in, one row out. Replays replace the amounts, keep the first id and never clear a
 -- reversal that already happened (a redelivered issue after a void must not resurrect the invoice).
--- A document id already filed under another organization is refused rather than overwritten.
+-- A document id already filed under another organization is refused rather than overwritten, and so
+-- is a document in another currency (returns are filed in rupees).
 create or replace function public.tax_ledger_upsert(p_entry jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
@@ -926,6 +928,9 @@ begin
   end if;
   if p_entry is null or p_entry ->> 'organization_id' is null or p_entry ->> 'document_id' is null then
     raise exception 'VALIDATION_FAILED: organization_id and document_id are required';
+  end if;
+  if coalesce(p_entry ->> 'currency', 'INR') <> 'INR' then
+    raise exception 'TAX_CURRENCY_MISMATCH: the GST ledger holds INR documents only, got %', p_entry ->> 'currency';
   end if;
   insert into public.gst_ledger (
     id, organization_id, period, document_type, document_id, document_number, counterparty_id, counterparty_gstin,
@@ -997,8 +1002,7 @@ create or replace function public.tax_ledger_reverse(
   p_document_id uuid,
   p_reversed_by uuid,
   p_period text,
-  p_occurred_at timestamptz,
-  p_currency text default 'INR'
+  p_occurred_at timestamptz
 ) returns boolean
 language plpgsql security definer set search_path = public as $$
 declare
@@ -1016,7 +1020,7 @@ begin
     taxable_minor, total_minor, currency, occurred_at, reversed_by, reversed_at)
   values (
     p_reversed_by, p_organization_id, p_period, p_document_type, p_document_id, p_document_id::text, 'exempt',
-    0, 0, coalesce(p_currency, 'INR'), p_occurred_at, p_reversed_by, now())
+    0, 0, 'INR', p_occurred_at, p_reversed_by, now())
   on conflict do nothing;
   get diagnostics v_count = row_count;
   if v_count > 0 then
@@ -1059,11 +1063,11 @@ end $$;
 
 revoke all on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz),
   public.tax_counterparty_gstin(uuid, text, uuid)
 from public, anon, authenticated;
 grant execute on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz),
   public.tax_counterparty_gstin(uuid, text, uuid)
 to service_role;

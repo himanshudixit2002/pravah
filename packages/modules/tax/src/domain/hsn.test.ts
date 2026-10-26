@@ -17,6 +17,13 @@ import { STANDARD_GST_RATES_BP } from './tax-types';
 
 const master = hsnMasterEntries();
 
+/** The first item, or a failed test: narrows without a non-null assertion. */
+function first<T>(items: readonly T[]): T {
+  const [item] = items;
+  if (item === undefined) throw new Error('expected at least one item');
+  return item;
+}
+
 describe('HSN codes', () => {
   it('normalizes and validates', () => {
     expect(normalizeHsnCode(' 0902 ')).toEqual({ ok: true, value: '0902' });
@@ -148,7 +155,7 @@ describe('suggestHsn', () => {
     expect(suggestHsn(master, 'oil', 2)).toHaveLength(2);
     expect(suggestHsn(master, 'oil', 0)).toEqual([]);
     expect(suggestHsn(master, 'a', 1000).length).toBeLessThanOrEqual(MAX_HSN_SUGGESTIONS);
-    expect(scoreHsnMatch(master[0]!, '')).toBe(0);
+    expect(scoreHsnMatch(first(master), '')).toBe(0);
     expect(
       scoreHsnMatch(
         createHsnEntry({ code: '1234', description: 'x', defaultRateBasisPoints: 0n }),

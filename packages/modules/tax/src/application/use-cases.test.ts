@@ -207,6 +207,23 @@ describe('tax use cases', () => {
         ctx({ actorId: null }),
       );
       expect(!anonymous.ok && anonymous.error.code).toBe(CommonErrors.Unauthenticated.code);
+      // An unknown currency is a bad request, not a crash inside Money.
+      const unknownCurrency = await tax.useCases.calculateTaxPreview.execute(
+        {
+          supplierStateCode: '27',
+          placeOfSupplyStateCode: '27',
+          lines: [
+            line({
+              rateBasisPoints: 1800,
+              taxableAmountOrPrice: { amount: '10000', currency: 'XYZ' },
+            }),
+          ],
+        },
+        ctx(),
+      );
+      expect(!unknownCurrency.ok && unknownCurrency.error.code).toBe(
+        CommonErrors.ValidationFailed.code,
+      );
     });
 
     it('routes other countries to their registered regime', async () => {
@@ -386,10 +403,10 @@ describe('tax use cases', () => {
       ).toBe(true);
     });
 
-    it('ExportGstr1Json needs report.export and a valid GSTIN', async () => {
+    it('ExportGstr1Json needs report.export, read access to the ledger and a valid GSTIN', async () => {
       const result = await tax.useCases.exportGstr1Json.execute(
         { period: '2026-04', gstin: GSTIN.toLowerCase() },
-        ctx({ permissions: [GST_EXPORT_PERMISSION] }),
+        ctx({ permissions: ['report.view', GST_EXPORT_PERMISSION] }),
       );
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -406,6 +423,18 @@ describe('tax use cases', () => {
         ctx({ permissions: ['report.view'] }),
       );
       expect(!viewerOnly.ok && viewerOnly.error.code).toBe(CommonErrors.Forbidden.code);
+      // RLS serves the ledger to report.view / ledger.view holders only: an export-only role would
+      // get an empty return, so it is refused instead.
+      const exportOnly = await tax.useCases.exportGstr1Json.execute(
+        { period: '2026-04', gstin: GSTIN },
+        ctx({ permissions: [GST_EXPORT_PERMISSION] }),
+      );
+      expect(!exportOnly.ok && exportOnly.error.code).toBe(CommonErrors.Forbidden.code);
+      const accountant = await tax.useCases.exportGstr1Json.execute(
+        { period: '2026-04', gstin: GSTIN },
+        ctx({ permissions: ['ledger.view', GST_EXPORT_PERMISSION] }),
+      );
+      expect(accountant.ok && accountant.value.b2b).toHaveLength(1);
       const badGstin = await tax.useCases.exportGstr1Json.execute(
         { period: '2026-04', gstin: '27AAPFU0939F1Z0' },
         ctx(),
@@ -526,6 +555,23 @@ describe('tax use cases', () => {
         ctx({ admin: true }),
       );
       expect(!overlap.ok && overlap.error.code).toBe(TaxErrors.RateOverlap.code);
+      // A notification lands whole or not at all: the overlap in the second entry keeps the first out.
+      const valid = { hsnSac: '12345678', rateBasisPoints: 500, effectiveFrom: '2027-04-01' };
+      const before = await tax.fakes.rates.list({ includeExpired: true });
+      const halfBad = await tax.useCases.adminUpdateRateSchedule.execute(
+        {
+          entries: [valid, { hsnSac: '0902', rateBasisPoints: 500, effectiveFrom: '2027-06-01' }],
+          closePrevious: false,
+        },
+        ctx({ admin: true }),
+      );
+      expect(!halfBad.ok && halfBad.error.code).toBe(TaxErrors.RateOverlap.code);
+      expect(await tax.fakes.rates.list({ includeExpired: true })).toEqual(before);
+      const alone = await tax.useCases.adminUpdateRateSchedule.execute(
+        { entries: [valid], closePrevious: false },
+        ctx({ admin: true }),
+      );
+      expect(alone.ok && alone.value.map((r) => r.hsnSac)).toEqual(['12345678']);
       const invalidDates = await tax.useCases.adminUpdateRateSchedule.execute(
         {
           entries: [

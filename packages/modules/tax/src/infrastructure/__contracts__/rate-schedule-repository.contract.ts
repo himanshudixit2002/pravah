@@ -77,4 +77,44 @@ export const rateScheduleRepositoryContract: ContractSuite<RateScheduleRepositor
     const after = await repo.list({ hsnSac: '0902', includeExpired: true });
     expect(after.ok && after.value.length).toBe(2);
   });
+
+  it('upserts a batch in order, each entry seeing the ones before it', async () => {
+    const repo = await factory();
+    const pepper = (id: string, rate: bigint, effectiveFrom: string) =>
+      entry({ id, hsnSac: '0904', rateBasisPoints: rate, effectiveFrom, description: 'Pepper' });
+    const saved = await repo.upsertMany(
+      [
+        entry({}),
+        pepper('99999999-9999-4999-8999-999999999993', 1200n, '2027-01-01'),
+        pepper('99999999-9999-4999-8999-999999999994', 1800n, '2027-07-01'),
+      ],
+      { closePrevious: true },
+    );
+    expect(saved.ok && saved.value.map((e) => [e.hsnSac, e.rateBasisPoints])).toEqual([
+      ['0902', 1200n],
+      ['0904', 1200n],
+      ['0904', 1800n],
+    ]);
+    const history = await repo.list({ hsnSac: '0904', includeExpired: true });
+    expect(history.ok && history.value.map((e) => [e.rateBasisPoints, e.effectiveTo])).toEqual([
+      [500n, '2026-12-31'],
+      [1200n, '2027-06-30'],
+      [1800n, null],
+    ]);
+    expect(await repo.upsertMany([], { closePrevious: true })).toEqual({ ok: true, value: [] });
+  });
+
+  it('applies a batch all or nothing: one failing entry keeps the others out', async () => {
+    const repo = await factory();
+    const before = await repo.list({ includeExpired: true });
+    const valid = entry({ id: '99999999-9999-4999-8999-999999999995', hsnSac: '12345678' });
+    const failed = await repo.upsertMany(
+      [valid, entry({ id: '99999999-9999-4999-8999-999999999996', effectiveFrom: '2026-01-01' })],
+      { closePrevious: false },
+    );
+    expect(!failed.ok && failed.error.code).toBe(TaxErrors.RateOverlap.code);
+    expect(await repo.list({ includeExpired: true })).toEqual(before);
+    const alone = await repo.upsertMany([valid], { closePrevious: false });
+    expect(alone.ok && alone.value.map((e) => e.hsnSac)).toEqual(['12345678']);
+  });
 };

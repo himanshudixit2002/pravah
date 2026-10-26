@@ -1,8 +1,9 @@
 import { defineHandler } from '@pravah/events';
 import { asId, ok } from '@pravah/kernel';
 import { documentRef } from '../../domain/gst-ledger';
+import { requireLedgerCurrency } from '../../domain/ledger-currency';
 import { ledgerEntryFromCreditNoteIssued } from '../../domain/ledger-from-events';
-import { HANDLER_PREFIX, requireLedgerCurrency, type HandlerDeps } from './support';
+import { HANDLER_PREFIX, type HandlerDeps } from './support';
 
 /** Credit notes reduce output tax; they inherit place of supply and section from the invoice's row. */
 export function createCreditNoteIssuedHandler(deps: HandlerDeps) {

@@ -1,6 +1,6 @@
 import { Money } from '@pravah/kernel';
 
-/** The four heads GSTR-3B settles. */
+/** An amount per GST head: the shape GSTR-3B settles. */
 export interface SettlementHeads {
   readonly igst: Money;
   readonly cgst: Money;
@@ -8,14 +8,26 @@ export interface SettlementHeads {
   readonly cess: Money;
 }
 
+export interface SettlementInput {
+  /**
+   * Output tax on outward supplies (tables 3.1(a) and 3.1(b)), net of credit and debit notes. A head is
+   * negative when credit notes exceed supplies.
+   */
+  readonly outward: SettlementHeads;
+  /** Tax owed as the recipient of reverse-charge supplies (table 3.1(d)). */
+  readonly reverseCharge: SettlementHeads;
+  /** Input tax credit of the period (table 4(C)), reverse-charge credit included. */
+  readonly itc: SettlementHeads;
+}
+
 export interface HeadSettlement {
-  /** Output liability of the period; negative when credit notes exceed supplies. */
+  /** The head's liability: outward tax plus reverse-charge tax; negative when credit notes exceed both. */
   readonly output: Money;
   /** Input tax credit available in this head. */
   readonly itc: Money;
-  /** Cash still payable in this head after every permitted set-off. */
+  /** Cash payable in this head: the reverse-charge tax plus the outward tax no credit could pay. */
   readonly netPayable: Money;
-  /** This head's credit left over after set-off. */
+  /** This head's credit left after set-off, carried forward to the next period. */
   readonly carriedForward: Money;
 }
 
@@ -26,39 +38,45 @@ export interface Settlement {
   readonly cess: HeadSettlement;
 }
 
-const min = (a: bigint, b: bigint) => (a < b ? a : b);
-const floor0 = (m: Money) => (m.amount > 0n ? m.amount : 0n);
+type Head = keyof SettlementHeads;
+
+const positive = (m: Money): bigint => (m.amount > 0n ? m.amount : 0n);
+const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+const shortfall = (due: bigint, credit: bigint): bigint => (due > credit ? due - credit : 0n);
 
 /**
- * Utilises input tax credit in the order the CGST Act prescribes (section 49(5), rule 88A): IGST credit
- * first against IGST and then against CGST and SGST, and only once it is exhausted CGST credit against
- * CGST then IGST, and SGST credit against SGST then IGST. CGST credit never pays SGST or the reverse;
- * cess credit pays cess only. Where the law leaves a choice (how IGST credit splits between CGST and
- * SGST) it goes first where a head's own credit falls short, which minimises cash. A negative output
- * (credit notes exceeding supplies) is no liability this period and is not credit either.
+ * GSTR-3B set-off in the order the CGST Act prescribes:
+ * - tax payable under reverse charge is paid in cash: the credit ledger pays "output tax" only, which
+ *   excludes it (sections 2(82) and 49(4));
+ * - IGST credit goes first, and fully, against IGST and then against CGST and SGST (section 49(5)(a),
+ *   section 49A, rule 88A). Where the law leaves the CGST/SGST split open, it covers first what each
+ *   head's own credit cannot, which minimises cash;
+ * - then CGST credit against CGST and then IGST, SGST credit against SGST and then IGST; CGST credit
+ *   never pays SGST nor the reverse (section 49(5)(b), (c), (e), (f));
+ * - cess credit pays cess only (section 11(2) of the GST (Compensation to States) Act).
+ * A negative head (credit notes exceeding supplies) owes nothing this period and is not credit either.
  */
-export function settleGstLiability(output: SettlementHeads, itc: SettlementHeads): Settlement {
-  const liability = {
-    igst: floor0(output.igst),
-    cgst: floor0(output.cgst),
-    sgst: floor0(output.sgst),
-    cess: floor0(output.cess),
+export function settleGstLiability(input: SettlementInput): Settlement {
+  const due = {
+    igst: positive(input.outward.igst),
+    cgst: positive(input.outward.cgst),
+    sgst: positive(input.outward.sgst),
+    cess: positive(input.outward.cess),
   };
   const credit = {
-    igst: floor0(itc.igst),
-    cgst: floor0(itc.cgst),
-    sgst: floor0(itc.sgst),
-    cess: floor0(itc.cess),
+    igst: positive(input.itc.igst),
+    cgst: positive(input.itc.cgst),
+    sgst: positive(input.itc.sgst),
+    cess: positive(input.itc.cess),
   };
-  type Head = keyof typeof liability;
-  const use = (from: Head, against: Head, cap: bigint = liability[against]) => {
-    const amount = min(credit[from], min(cap, liability[against]));
+  const use = (from: Head, against: Head, cap: bigint = due[against]): void => {
+    const amount = min(credit[from], min(cap, due[against]));
     credit[from] -= amount;
-    liability[against] -= amount;
+    due[against] -= amount;
   };
   use('igst', 'igst');
-  use('igst', 'cgst', liability.cgst > credit.cgst ? liability.cgst - credit.cgst : 0n);
-  use('igst', 'sgst', liability.sgst > credit.sgst ? liability.sgst - credit.sgst : 0n);
+  use('igst', 'cgst', shortfall(due.cgst, credit.cgst));
+  use('igst', 'sgst', shortfall(due.sgst, credit.sgst));
   use('igst', 'cgst');
   use('igst', 'sgst');
   use('cgst', 'cgst');
@@ -66,11 +84,14 @@ export function settleGstLiability(output: SettlementHeads, itc: SettlementHeads
   use('sgst', 'sgst');
   use('sgst', 'igst');
   use('cess', 'cess');
-  const head = (h: Head): HeadSettlement => ({
-    output: output[h],
-    itc: itc[h],
-    netPayable: Money.of(liability[h], output[h].currency),
-    carriedForward: Money.of(credit[h], output[h].currency),
-  });
-  return { igst: head('igst'), cgst: head('cgst'), sgst: head('sgst'), cess: head('cess') };
+  const settle = (head: Head): HeadSettlement => {
+    const currency = input.outward[head].currency;
+    return {
+      output: input.outward[head].add(input.reverseCharge[head]),
+      itc: input.itc[head],
+      netPayable: Money.of(due[head] + positive(input.reverseCharge[head]), currency),
+      carriedForward: Money.of(credit[head], currency),
+    };
+  };
+  return { igst: settle('igst'), cgst: settle('cgst'), sgst: settle('sgst'), cess: settle('cess') };
 }

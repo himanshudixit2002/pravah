@@ -17,6 +17,7 @@ import {
   invoiceIssuedPayload,
   vendorBillRecordedPayload,
 } from '../../domain/fixtures';
+import { TaxErrors } from '../../domain/errors';
 import { documentRef } from '../../domain/gst-ledger';
 import { TaxPeriod } from '../../domain/tax-period';
 import { createInMemoryTax, type InMemoryTax } from '../../infrastructure/factories';
@@ -96,41 +97,23 @@ describe('tax event handlers', () => {
     expect(row.ok && row.value).toMatchObject({ counterpartyGstin: null, supplyCategory: 'b2cs' });
   });
 
-  it('InvoiceVoided marks the row reversed and tolerates unknown invoices', async () => {
-    const unknown = InvoiceVoided.create(
+  const voidedEvent = (voidedAt: string, invoiceId = FIXTURE_INVOICE) =>
+    InvoiceVoided.create(
       {
         organizationId: ORG,
-        invoiceId: FIXTURE_INVOICE,
-        customerId: null,
-        reason: 'x',
-        voidedAt: '2026-04-16T00:00:00.000Z',
-        grandTotal: { amount: '0', currency: 'INR' },
-      },
-      meta(),
-    );
-    await publish(unknown);
-    expect(harness.logger.records.some((r) => r.message.includes('without a ledger row'))).toBe(
-      true,
-    );
-    await publish(InvoiceIssued.create(invoiceIssuedPayload(), meta()));
-    const voided = InvoiceVoided.create(
-      {
-        organizationId: ORG,
-        invoiceId: FIXTURE_INVOICE,
+        invoiceId,
         customerId: FIXTURE_CUSTOMER,
         reason: 'duplicate',
-        voidedAt: '2026-04-16T00:00:00.000Z',
+        voidedAt,
         grandTotal: { amount: '118000', currency: 'INR' },
       },
       meta(),
     );
-    await publish(voided);
-    const row = await tax.fakes.ledger.findByDocument(ORG, documentRef('invoice', FIXTURE_INVOICE));
-    expect(row.ok && row.value?.reversedBy).toBe(voided.id);
-    const gstr1 = await tax.queries.getGstr1.execute(
+
+  const aprilGstr1 = () =>
+    tax.queries.getGstr1.execute(
       { period: '2026-04' },
       {
-        ...tax.handlerDeps,
         organizationId: ORG,
         actorId: WELL_KNOWN.ownerA,
         permissions: '*',
@@ -141,7 +124,70 @@ describe('tax event handlers', () => {
         logger: harness.logger,
       },
     );
+
+  it('InvoiceVoided marks an ingested invoice reversed; a second void changes nothing', async () => {
+    await publish(InvoiceIssued.create(invoiceIssuedPayload(), meta()));
+    const voided = voidedEvent('2026-04-16T00:00:00.000Z');
+    await publish(voided);
+    const row = await tax.fakes.ledger.findByDocument(ORG, documentRef('invoice', FIXTURE_INVOICE));
+    expect(row.ok && row.value?.reversedBy).toBe(voided.id);
+    const gstr1 = await aprilGstr1();
     expect(gstr1.ok && gstr1.value.totals.invoices).toBe(0);
+    await publish(voidedEvent('2026-04-17T00:00:00.000Z'));
+    const again = await tax.fakes.ledger.findByDocument(
+      ORG,
+      documentRef('invoice', FIXTURE_INVOICE),
+    );
+    expect(again.ok && again.value?.reversedBy).toBe(voided.id);
+    expect(harness.logger.records.some((r) => r.message.includes('already voided'))).toBe(true);
+  });
+
+  it('a void delivered before its invoice parks, and the invoice lands already voided', async () => {
+    const early = voidedEvent('2026-05-02T04:00:00.000Z');
+    await publish(early);
+    const parked = await tax.fakes.ledger.findByDocument(
+      ORG,
+      documentRef('invoice', FIXTURE_INVOICE),
+    );
+    expect(parked.ok && parked.value).toMatchObject({
+      id: early.id,
+      reversedBy: early.id,
+      documentNumber: FIXTURE_INVOICE,
+      supplyCategory: 'exempt',
+    });
+    expect(parked.ok && parked.value?.total.isZero()).toBe(true);
+    expect(parked.ok && parked.value?.period.toString()).toBe('2026-05');
+    await publish(InvoiceIssued.create(invoiceIssuedPayload(), meta()));
+    const landed = await tax.fakes.ledger.findByDocument(
+      ORG,
+      documentRef('invoice', FIXTURE_INVOICE),
+    );
+    expect(landed.ok && landed.value).toMatchObject({
+      reversedBy: early.id,
+      documentNumber: 'INV/2026-27/0001',
+      supplyCategory: 'b2b',
+    });
+    expect(landed.ok && landed.value?.period.toString()).toBe('2026-04');
+    expect(landed.ok && landed.value?.total.amount).toBe(118_000n);
+    const gstr1 = await aprilGstr1();
+    expect(gstr1.ok && gstr1.value.totals.invoices).toBe(0);
+    expect(gstr1.ok && gstr1.value.b2b).toEqual([]);
+  });
+
+  it('refuses documents in another currency so no return mixes currencies', async () => {
+    const usd = { amount: '118000', currency: 'USD' };
+    await harness.bus.publish([
+      InvoiceIssued.create({ ...invoiceIssuedPayload(), currency: 'USD', grandTotal: usd }, meta()),
+      CreditNoteIssued.create({ ...creditNoteIssuedPayload(), total: usd }, meta()),
+      VendorBillRecorded.create({ ...vendorBillRecordedPayload(), total: usd }, meta()),
+    ]);
+    const outcomes = harness.bus.reports.map((r) => [r.allSucceeded, r.outcomes[0]?.errorCode]);
+    expect(outcomes).toEqual([
+      [false, TaxErrors.CurrencyMismatch.code],
+      [false, TaxErrors.CurrencyMismatch.code],
+      [false, TaxErrors.CurrencyMismatch.code],
+    ]);
+    expect(tax.fakes.ledger.all()).toEqual([]);
   });
 
   it('CreditNoteIssued inherits from the invoice row and reduces output tax', async () => {

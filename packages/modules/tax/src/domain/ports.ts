@@ -62,7 +62,8 @@ export interface RateScheduleRepository {
 export interface GstLedgerRepository {
   /**
    * Insert or replace the row for `(documentType, documentId)`; replays are idempotent and never clear
-   * a reversal. A document already recorded for another organization is a `CONFLICT`, never overwritten.
+   * a reversal. A document already recorded for another organization is a `CONFLICT`, never
+   * overwritten; a document in another currency than `LEDGER_CURRENCY` is `TAX_CURRENCY_MISMATCH`.
    */
   upsert(entry: GstLedgerEntry): AsyncResult<GstLedgerEntry>;
   /**

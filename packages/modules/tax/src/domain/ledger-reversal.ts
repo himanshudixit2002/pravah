@@ -1,19 +1,19 @@
 import { Money, type OrganizationId } from '@pravah/kernel';
 import { type DocumentRef, type GstLedgerEntry } from './gst-ledger';
+import { LEDGER_CURRENCY } from './ledger-currency';
 import { type TaxPeriod } from './tax-period';
 
 /**
- * A void, and where it parks when the document has not reached the ledger yet. Delivery is at least
- * once and not ordered: the invoice's handler may still be retrying when its void arrives, so the void
- * must survive on its own instead of being acknowledged and lost.
+ * A void as the ledger records it. Delivery is at least once and not ordered (ADR-0004): the invoice's
+ * handler may still be retrying when its void arrives, so the void must stand on its own instead of
+ * being acknowledged and lost.
  */
 export interface LedgerReversal {
   /** Id of the event that voided the document. */
   readonly reversedBy: string;
-  /** The void's instant and period; a placeholder row sits there until the document arrives. */
+  /** When the document was voided; a placeholder row sits in this instant's period until it arrives. */
   readonly occurredAt: Date;
   readonly period: TaxPeriod;
-  readonly currency: string;
 }
 
 /**
@@ -26,7 +26,7 @@ export function reversalPlaceholder(
   ref: DocumentRef,
   reversal: LedgerReversal,
 ): GstLedgerEntry {
-  const zero = Money.zero(reversal.currency);
+  const zero = Money.zero(LEDGER_CURRENCY);
   return {
     id: reversal.reversedBy,
     organizationId,

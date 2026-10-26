@@ -40,7 +40,6 @@ export class SupabaseGstLedgerRepository implements GstLedgerRepository {
       p_reversed_by: reversal.reversedBy,
       p_period: reversal.period.toString(),
       p_occurred_at: reversal.occurredAt.toISOString(),
-      p_currency: reversal.currency,
     });
     if (error) return failed(error);
     const flag = parseRow(z.boolean(), data);

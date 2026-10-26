@@ -10,8 +10,9 @@ import { basisPointsToPercent } from './rates';
  *
  * TODO(later-gstn-format-verify): verify against the current GSTN offline tool before the first live
  * filing: the `version` string and `hash` placeholder, the `inv_typ` code for regular invoices ('R'),
- * `typ: 'OE'` for non-e-commerce B2CS rows, the `exp_typ` codes (WPAY/WOPAY), the CDNUR `typ` codes
- * (B2CL/EXPWP/EXPWOP), the UQC vocabulary, and whether table 12 (HSN) must be net of notes.
+ * `typ: 'OE'` for non-e-commerce B2CS rows, whether a B2CS row may be negative (credit notes above the
+ * month's small B2C sales are netted into table 7), the `exp_typ` codes (WPAY/WOPAY), the CDNUR `typ`
+ * codes (B2CL/EXPWP/EXPWOP), the UQC vocabulary, and whether table 12 (HSN) must be net of notes.
  */
 export const GSTN_JSON_VERSION = 'GST3.2';
 export const GSTN_HASH_PLACEHOLDER = 'hash';

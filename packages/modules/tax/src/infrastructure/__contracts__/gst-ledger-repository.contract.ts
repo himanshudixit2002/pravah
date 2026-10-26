@@ -1,4 +1,4 @@
-import { CommonErrors, asId } from '@pravah/kernel';
+import { CommonErrors, Money, asId } from '@pravah/kernel';
 import { type ContractSuite } from '@pravah/testing';
 import { expect, it } from 'vitest';
 import {
@@ -11,6 +11,7 @@ import {
   ledgerEntryFromCreditNoteIssued,
   ledgerEntryFromInvoiceIssued,
 } from '../../domain/ledger-from-events';
+import { TaxErrors } from '../../domain/errors';
 import { type LedgerReversal } from '../../domain/ledger-reversal';
 import { type GstLedgerRepository } from '../../domain/ports';
 import { TaxPeriod } from '../../domain/tax-period';
@@ -27,7 +28,6 @@ const voidBy = (reversedBy: string, at = '2026-05-02T09:00:00.000Z'): LedgerReve
   reversedBy,
   occurredAt: new Date(at),
   period: TaxPeriod.fromIso(at),
-  currency: 'INR',
 });
 
 export const gstLedgerRepositoryContract: ContractSuite<GstLedgerRepository> = (factory) => {
@@ -74,6 +74,18 @@ export const gstLedgerRepositoryContract: ContractSuite<GstLedgerRepository> = (
     expect(kept.ok && kept.value?.id).toBe(EVENT_1);
     const theirs = await repo.findByDocument(ORG_B, documentRef('invoice', FIXTURE_INVOICE));
     expect(theirs).toEqual({ ok: true, value: null });
+  });
+
+  it('takes rupee documents only', async () => {
+    const repo = await factory();
+    const entry = ledgerEntryFromInvoiceIssued(invoiceIssuedPayload(), {
+      eventId: EVENT_1,
+      counterpartyGstin: null,
+    });
+    const refused = await repo.upsert({ ...entry, total: Money.of(118_000, 'USD') });
+    expect(!refused.ok && refused.error.code).toBe(TaxErrors.CurrencyMismatch.code);
+    const nothing = await repo.findByDocument(ORG_A, documentRef('invoice', FIXTURE_INVOICE));
+    expect(nothing).toEqual({ ok: true, value: null });
   });
 
   it('reverses once and keeps the reversal through later replays', async () => {

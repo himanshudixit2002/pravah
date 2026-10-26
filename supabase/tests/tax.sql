@@ -1,7 +1,7 @@
 -- pgTAP: tax. Reference data is public and admin-written; the ledger is tenant-isolated, worker-written
 -- and unique per document; the effective-dated rate lookup picks the right row for a date.
 begin;
-select plan(138);
+select plan(143);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -29,10 +29,10 @@ select ok(not has_function_privilege('anon', 'public.tax_admin_upsert_rates(json
 select ok(has_function_privilege('authenticated', 'public.tax_admin_upsert_rates(jsonb, boolean)', 'execute'), 'signed-in users reach the admin batch (checked inside)');
 select ok(not has_function_privilege('anon', 'public.tax_ledger_upsert(jsonb)', 'execute'), 'anon has no execute on the ledger upsert');
 select ok(not has_function_privilege('authenticated', 'public.tax_ledger_upsert(jsonb)', 'execute'), 'authenticated has no execute on the ledger upsert');
-select ok(not has_function_privilege('authenticated', 'public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text)', 'execute'), 'authenticated has no execute on the ledger reverse');
+select ok(not has_function_privilege('authenticated', 'public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz)', 'execute'), 'authenticated has no execute on the ledger reverse');
 select ok(not has_function_privilege('authenticated', 'public.tax_counterparty_gstin(uuid, text, uuid)', 'execute'), 'authenticated has no execute on the GSTIN lookup');
 select ok(has_function_privilege('service_role', 'public.tax_ledger_upsert(jsonb)', 'execute'), 'the service role writes the ledger');
-select ok(has_function_privilege('service_role', 'public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text)', 'execute'), 'the service role reverses ledger rows');
+select ok(has_function_privilege('service_role', 'public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz)', 'execute'), 'the service role reverses ledger rows');
 select ok(not has_column_privilege('anon', 'public.hsn_master', 'created_by', 'select'), 'anon cannot read who edited the master');
 select ok(not has_column_privilege('anon', 'public.gst_rate_schedule', 'updated_by', 'select'), 'anon cannot read who edited the schedule');
 
@@ -93,6 +93,9 @@ select tests.add_member(:'org_a'::uuid, :'accountant'::uuid, 'accountant');
 select tests.authenticate_as_anon();
 select cmp_ok((select count(*) from public.hsn_master), '>=', 150::bigint, 'anonymous users read the master');
 select cmp_ok((select count(*) from public.gst_rate_schedule), '>=', 150::bigint, 'anonymous users read the schedule');
+select is((select description from public.hsn_master where code = '0902'), 'Tea', 'anonymous users read the reference columns');
+select is((public.tax_rate_for('0405', '2026-04-01') ->> 'rate_bp')::int, 500, 'anonymous users look rates up through the function');
+select is((select code from public.tax_suggest_hsn('tea', 1)), '0902', 'anonymous users search the master through the function');
 select throws_ok(
   $$ select created_by from public.hsn_master limit 1 $$,
   '42501', null, 'anonymous users cannot read the editor columns');
@@ -250,6 +253,15 @@ select throws_ok(
        'document_id', gen_random_uuid(), 'document_number', 'X', 'supply_category', 'b2b', 'counterparty_gstin', 'nope',
        'taxable_minor', '1', 'total_minor', '1', 'occurred_at', now())) $$,
   '23514', null, 'counterparty GSTIN format is constrained');
+select throws_ok(
+  $$ select public.tax_ledger_upsert(jsonb_build_object('organization_id', '$$ || :'org_a' || $$', 'period', '2026-04', 'document_type', 'invoice',
+       'document_id', gen_random_uuid(), 'document_number', 'X', 'supply_category', 'b2b', 'currency', 'USD',
+       'taxable_minor', '1', 'total_minor', '1', 'occurred_at', now())) $$,
+  'P0001', 'TAX_CURRENCY_MISMATCH: the GST ledger holds INR documents only, got USD', 'the ledger holds rupee documents only');
+select throws_ok(
+  $$ insert into public.gst_ledger (id, organization_id, period, document_type, document_id, document_number, supply_category, taxable_minor, total_minor, currency, occurred_at)
+     values (gen_random_uuid(), '$$ || :'org_a' || $$', '2026-04', 'invoice', gen_random_uuid(), 'X', 'b2b', 1, 1, 'USD', now()) $$,
+  '23514', null, 'the table refuses other currencies even on a direct write');
 
 -- -----------------------------------------------------------------------------
 -- Ledger: tenant isolation
@@ -299,7 +311,7 @@ select tests.clear_auth();
 -- the body guard of every worker function still refuses them.
 grant execute on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz),
   public.tax_counterparty_gstin(uuid, text, uuid)
 to anon, authenticated;
 select tests.authenticate_as(:'owner_a'::uuid);
@@ -322,7 +334,7 @@ select throws_ok(
 select tests.clear_auth();
 revoke execute on function
   public.tax_ledger_upsert(jsonb),
-  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz, text),
+  public.tax_ledger_reverse(uuid, text, uuid, uuid, text, timestamptz),
   public.tax_counterparty_gstin(uuid, text, uuid)
 from anon, authenticated;
 select is((select document_number from public.gst_ledger where document_id = '60000000-0000-4000-8000-000000000003'), 'B-1', 'the B invoice is unchanged');

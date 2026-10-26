@@ -1,13 +1,15 @@
 import { FixedClock, Money, Quantity, asId, noopLogger } from '@pravah/kernel';
 import { describeContract } from '@pravah/testing';
-import { type SupabaseClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import { TaxErrors } from '../domain/errors';
 import { invoiceIssuedPayload } from '../domain/fixtures';
 import { ledgerEntryFromInvoiceIssued } from '../domain/ledger-from-events';
 import { hsnMasterEntries, rateScheduleSeed } from '../domain/hsn-master-data';
 import { IndianGstCalculator } from '../domain/indian-gst-calculator';
+import { type LedgerReversal } from '../domain/ledger-reversal';
 import { NoTaxCalculator } from '../domain/no-tax-calculator';
+import { compareRateEntries } from '../domain/rate-schedule';
 import { TaxPeriod } from '../domain/tax-period';
 import {
   gstLedgerRepositoryContract,
@@ -24,7 +26,7 @@ import { InMemoryGstLedgerRepository } from './in-memory/gst-ledger-repository';
 import { InMemoryCounterpartyGstinLookup } from './in-memory/gstin-lookup';
 import { InMemoryHsnRepository } from './in-memory/hsn-repository';
 import { InMemoryRateScheduleRepository } from './in-memory/rate-schedule-repository';
-import { asSupabaseLike } from './supabase/client';
+import { TABLES, asSupabaseLike, type SupabaseLike } from './supabase/client';
 import { mapSupabaseError } from './supabase/errors';
 import { FakeSupabase } from './supabase/fake-supabase';
 import { SupabaseGstLedgerRepository } from './supabase/gst-ledger-repository';
@@ -35,6 +37,13 @@ import { LedgerRowSchema, parseRow, toLedgerEntry, toLedgerJson } from './supaba
 
 const clock = new FixedClock('2026-04-10T09:00:00.000Z');
 const ORG = asId<'OrganizationId'>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+/** The first item, or a failed test: narrows without a non-null assertion. */
+function first<T>(items: readonly T[]): T {
+  const [item] = items;
+  if (item === undefined) throw new Error('expected at least one item');
+  return item;
+}
 
 describeContract(
   'TaxCalculator',
@@ -165,9 +174,14 @@ describe('Supabase adapters: errors and row mapping', () => {
 
   it('surfaces rpc and query errors through the adapters', async () => {
     const db = createSeededFakeSupabase();
+    const [seeded] = rateScheduleSeed();
+    expect(seeded).toBeDefined();
+    if (seeded === undefined) return;
     const rates = new SupabaseRateScheduleRepository(db, { clock });
-    const denied = await rates.upsert(rateScheduleSeed()[0]!, { closePrevious: false });
+    const denied = await rates.upsert(seeded, { closePrevious: false });
     expect(!denied.ok && denied.error.code).toBe('FORBIDDEN');
+    const deniedBatch = await rates.upsertMany([seeded], { closePrevious: false });
+    expect(!deniedBatch.ok && deniedBatch.error.code).toBe('FORBIDDEN');
     const hsn = new SupabaseHsnRepository(db);
     const invalid = await hsn.findByCode('nope');
     expect(!invalid.ok && invalid.error.code).toBe(TaxErrors.InvalidHsn.code);
@@ -176,15 +190,46 @@ describe('Supabase adapters: errors and row mapping', () => {
     const ledger = new SupabaseGstLedgerRepository(db);
     const read = await ledger.listByPeriod(ORG, TaxPeriod.unsafe('2026-04'));
     expect(!read.ok && read.error.code).toBe('FORBIDDEN');
-    const one = await ledger.findByDocument(ORG, {
-      documentType: 'invoice',
+    const ref = {
+      documentType: 'invoice' as const,
       documentId: '11111111-1111-4111-8111-111111111111',
-    });
+    };
+    const one = await ledger.findByDocument(ORG, ref);
     expect(!one.ok && one.error.code).toBe('FORBIDDEN');
     const unknownFn = await db.rpc('nope');
     expect(unknownFn.error?.message).toContain('unknown function');
-    const bad = await ledger.reverse(ORG, { documentType: 'invoice', documentId: 'x' }, 'y');
-    expect(bad.ok && bad.value).toBe(false);
+    // A failing or garbled function answer never reads as success.
+    const reversal: LedgerReversal = {
+      reversedBy: '77777777-7777-4777-8777-777777777779',
+      occurredAt: clock.now(),
+      period: TaxPeriod.unsafe('2026-04'),
+    };
+    const failing: SupabaseLike = {
+      from: (table) => db.from(table),
+      rpc: () => Promise.resolve({ data: null, error: { message: 'CONFLICT: busy' } }),
+    };
+    const garbled: SupabaseLike = {
+      from: (table) => db.from(table),
+      rpc: () => Promise.resolve({ data: 'yes', error: null }),
+    };
+    const down = await new SupabaseGstLedgerRepository(failing).reverse(ORG, ref, reversal);
+    expect(!down.ok && down.error.code).toBe('CONFLICT');
+    const odd = await new SupabaseGstLedgerRepository(garbled).reverse(ORG, ref, reversal);
+    expect(!odd.ok && odd.error.code).toBe('UNEXPECTED');
+    const batchDown = await new SupabaseRateScheduleRepository(failing, { clock }).upsertMany(
+      [seeded],
+      { closePrevious: true },
+    );
+    expect(!batchDown.ok && batchDown.error.code).toBe('CONFLICT');
+  });
+
+  it('reads the whole schedule however low the server row cap', async () => {
+    const capped = new FakeSupabase({ rates: rateScheduleSeed(), maxRows: 40 });
+    const listed = await new SupabaseRateScheduleRepository(capped, { clock }).list({
+      includeExpired: true,
+    });
+    expect(listed.ok && listed.value).toEqual([...rateScheduleSeed()].sort(compareRateEntries));
+    expect(listed.ok && listed.value.length).toBeGreaterThan(capped.maxRows * 4);
   });
 
   it('rejects rows that fail validation instead of trusting them', async () => {
@@ -222,23 +267,42 @@ describe('Supabase adapters: errors and row mapping', () => {
     expect(back.period.equals(entry.period)).toBe(true);
     expect(back.rateBuckets).toEqual(entry.rateBuckets);
     expect(back.hsnLines[0]?.quantity?.equals(Quantity.of(2))).toBe(true);
+    const line = first(row.value.hsn_lines);
     const noQuantity = toLedgerEntry({
       ...row.value,
-      hsn_lines: [{ ...row.value.hsn_lines[0]!, quantity_scaled: null, unit: null }],
+      hsn_lines: [{ ...line, quantity_scaled: null, unit: null }],
     });
     expect(noQuantity.hsnLines[0]?.quantity).toBeNull();
     const oddUnit = toLedgerEntry({
       ...row.value,
-      hsn_lines: [{ ...row.value.hsn_lines[0]!, unit: 'crate' }],
+      hsn_lines: [{ ...line, unit: 'crate' }],
     });
     expect(oddUnit.hsnLines[0]?.quantity?.unit).toBe('unit');
     expect(back.total.equals(Money.of(118_000, 'INR'))).toBe(true);
   });
 
-  it('bridges a supabase-js client to the narrow adapter surface', () => {
-    const fake = createSeededFakeSupabase();
-    const bridged = asSupabaseLike(fake as unknown as SupabaseClient);
-    expect(bridged).toBe(fake);
+  it('accepts a real supabase-js client: it exposes every call the adapters chain', () => {
+    // No request leaves the process: supabase-js sends a query only when it is awaited.
+    const real = createClient('http://127.0.0.1:54321', 'anon-key', {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const like = asSupabaseLike(real);
+    const chain = like
+      .from(TABLES.ledger)
+      .select('id')
+      .eq('organization_id', ORG)
+      .in('document_type', ['invoice'])
+      .gt('id', '00000000-0000-4000-8000-000000000000')
+      .lte('period', '2026-04')
+      .like('document_number', 'INV%')
+      .or('reversed_by.is.null,period.gte.2026-04')
+      .order('id', { ascending: true })
+      .limit(10);
+    expect(typeof chain.then).toBe('function');
+    expect(typeof chain.maybeSingle).toBe('function');
+    expect(typeof like.rpc('tax_rate_for', { p_hsn_sac: '0902' }).then).toBe('function');
+    const module = createSupabaseTax({ client: like, clock });
+    expect(module.handlers).toHaveLength(4);
   });
 
   it('wires the production module over a client', async () => {

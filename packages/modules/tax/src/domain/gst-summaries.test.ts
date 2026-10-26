@@ -26,6 +26,13 @@ const APRIL = TaxPeriod.unsafe('2026-04');
 let seq = 0;
 const evt = () => `66666666-6666-4666-8666-${String(++seq).padStart(12, '0')}`;
 
+/** The first item, or a failed test: narrows without a non-null assertion. */
+function first<T>(items: readonly T[]): T {
+  const [item] = items;
+  if (item === undefined) throw new Error('expected at least one item');
+  return item;
+}
+
 function fixtureLedger(): GstLedgerEntry[] {
   const b2b = ledgerEntryFromInvoiceIssued(
     invoiceIssuedPayload({
@@ -201,14 +208,15 @@ describe('buildGstr1Summary', () => {
   it('places large inter-state B2C invoices in B2CL and aggregates the rest per rate', () => {
     expect(summary.b2cl).toEqual([expect.objectContaining({ placeOfSupply: '29' })]);
     expect(summary.b2cl[0]?.documents[0]?.documentNumber).toBe('INV-3');
+    // INV-4 and INV-5 less the credit note on INV-4: notes on small B2C supplies net into table 7.
     expect(summary.b2cs).toEqual([
       expect.objectContaining({
         placeOfSupply: '27',
         supplyType: 'INTRA',
         rateBasisPoints: 1800n,
-        taxable: Money.of(40_000, 'INR'),
-        cgst: Money.of(3_600, 'INR'),
-        sgst: Money.of(3_600, 'INR'),
+        taxable: Money.of(39_000, 'INR'),
+        cgst: Money.of(3_510, 'INR'),
+        sgst: Money.of(3_510, 'INR'),
       }),
     ]);
   });
@@ -217,7 +225,8 @@ describe('buildGstr1Summary', () => {
     expect(summary.exports.map((d) => d.documentNumber)).toEqual(['INV-6']);
     expect(summary.cdnr).toEqual([expect.objectContaining({ gstin: GSTIN_A })]);
     expect(summary.cdnr[0]?.documents[0]?.supplyCategory).toBe('b2b');
-    expect(summary.cdnur.map((d) => d.documentType)).toEqual(['credit_note']);
+    // The only unregistered note amends a B2CS invoice: it is netted into B2CS, never listed in CDNUR.
+    expect(summary.cdnur).toEqual([]);
     expect(summary.nil.map((r) => [r.supplyType, r.nilRated.amount, r.exempt.amount])).toEqual([
       ['INTRB2B', 0n, 0n],
       ['INTRAB2B', 2_000n, 0n],
@@ -343,6 +352,142 @@ describe('buildGstr1Summary ordering with several groups', () => {
   });
 });
 
+describe('buildGstr1Summary note routing', () => {
+  const b2clSale = ledgerEntryFromInvoiceIssued(
+    invoiceIssuedPayload({
+      invoiceId: 'r-b2cl',
+      invoiceNumber: 'R-1',
+      interState: true,
+      taxable: 20_000_000n,
+      customerId: null,
+    }),
+    { eventId: evt(), counterpartyGstin: null },
+  );
+  const b2clNote = ledgerEntryFromCreditNoteIssued(
+    creditNoteIssuedPayload({
+      creditNoteId: 'rn-b2cl',
+      invoiceId: 'r-b2cl',
+      interState: true,
+      taxable: 1_000_000n,
+      customerId: null,
+    }),
+    { eventId: evt(), counterpartyGstin: null, original: b2clSale },
+  );
+  const smallSale = ledgerEntryFromInvoiceIssued(
+    invoiceIssuedPayload({
+      invoiceId: 'r-b2cs',
+      invoiceNumber: 'R-2',
+      taxable: 10_000n,
+      customerId: null,
+    }),
+    { eventId: evt(), counterpartyGstin: null },
+  );
+  const marchSale = ledgerEntryFromInvoiceIssued(
+    invoiceIssuedPayload({
+      invoiceId: 'r-b2cs-march',
+      invoiceNumber: 'R-0',
+      taxable: 50_000n,
+      customerId: null,
+      issuedAt: '2026-03-10T10:00:00.000Z',
+    }),
+    { eventId: evt(), counterpartyGstin: null },
+  );
+  // An April refund on a March sale, larger than April's small B2C sales at that rate.
+  const refund = ledgerEntryFromCreditNoteIssued(
+    creditNoteIssuedPayload({
+      creditNoteId: 'rn-b2cs',
+      invoiceId: 'r-b2cs-march',
+      taxable: 30_000n,
+      customerId: null,
+    }),
+    { eventId: evt(), counterpartyGstin: null, original: marchSale },
+  );
+  const zeroRate = (taxable: number) => [
+    {
+      taxType: 'CGST' as const,
+      rateBasisPoints: '0',
+      taxableAmount: inr(taxable),
+      taxAmount: inr(0),
+    },
+    {
+      taxType: 'SGST' as const,
+      rateBasisPoints: '0',
+      taxableAmount: inr(taxable),
+      taxAmount: inr(0),
+    },
+  ];
+  const nilSale = ledgerEntryFromInvoiceIssued(
+    invoiceIssuedPayload({
+      invoiceId: 'r-nil',
+      invoiceNumber: 'R-3',
+      taxable: 5_000n,
+      customerId: null,
+      taxBreakup: zeroRate(5_000),
+    }),
+    { eventId: evt(), counterpartyGstin: null },
+  );
+  const nilNote = ledgerEntryFromCreditNoteIssued(
+    creditNoteIssuedPayload({
+      creditNoteId: 'rn-nil',
+      invoiceId: 'r-nil',
+      customerId: null,
+      taxBreakup: zeroRate(2_000),
+    }),
+    { eventId: evt(), counterpartyGstin: null, original: nilSale },
+  );
+  const b2bSale = ledgerEntryFromInvoiceIssued(
+    invoiceIssuedPayload({ invoiceId: 'r-b2b', invoiceNumber: 'R-4' }),
+    { eventId: evt(), counterpartyGstin: GSTIN_A },
+  );
+  const b2bNote = ledgerEntryFromCreditNoteIssued(
+    creditNoteIssuedPayload({ creditNoteId: 'rn-b2b', invoiceId: 'r-b2b' }),
+    { eventId: evt(), counterpartyGstin: GSTIN_A, original: b2bSale },
+  );
+  const summary = buildGstr1Summary(APRIL, [
+    b2clSale,
+    b2clNote,
+    smallSale,
+    marchSale,
+    refund,
+    nilSale,
+    nilNote,
+    b2bSale,
+    b2bNote,
+  ]);
+
+  it('lists notes on B2B supplies in CDNR and notes on B2CL supplies in CDNUR, nothing else', () => {
+    expect(summary.cdnr.map((g) => [g.gstin, g.documents.map((d) => d.documentId)])).toEqual([
+      [GSTIN_A, ['rn-b2b']],
+    ]);
+    expect(summary.cdnur.map((d) => d.documentId)).toEqual(['rn-b2cl']);
+    expect(exportGstr1Json(summary, GSTIN_A).cdnur).toEqual([
+      expect.objectContaining({ typ: 'B2CL', ntty: 'C', pos: '29', val: 11_800 }),
+    ]);
+  });
+
+  it('nets notes on small B2C supplies into B2CS, even below zero', () => {
+    expect(summary.b2cs).toEqual([
+      expect.objectContaining({
+        placeOfSupply: '27',
+        supplyType: 'INTRA',
+        rateBasisPoints: 1800n,
+        taxable: Money.of(10_000 - 30_000, 'INR'),
+        cgst: Money.of(900 - 2_700, 'INR'),
+        sgst: Money.of(900 - 2_700, 'INR'),
+      }),
+    ]);
+    expect(exportGstr1Json(summary, GSTIN_A).b2cs).toEqual([
+      expect.objectContaining({ sply_ty: 'INTRA', txval: -200, camt: -18, samt: -18 }),
+    ]);
+  });
+
+  it('adjusts only the nil table for notes on nil-rated supplies', () => {
+    const intraB2c = summary.nil.find((r) => r.supplyType === 'INTRAB2C');
+    expect(intraB2c?.nilRated.amount).toBe(5_000n - 2_000n);
+    expect(summary.totals.creditNotes).toBe(4);
+  });
+});
+
 describe('buildGstr3bSummary', () => {
   const summary = buildGstr3bSummary(APRIL, fixtureLedger());
 
@@ -361,7 +506,7 @@ describe('buildGstr3bSummary', () => {
     expect(taxOf(summary.outward.nonGst).isZero()).toBe(true);
   });
 
-  it('computes ITC and per-head set-off', () => {
+  it('computes ITC and the statutory set-off', () => {
     expect(summary.itc.allOther.cgst.amount).toBe(4_500n);
     expect(summary.itc.inwardReverseCharge.igst.amount).toBe(3_600n);
     expect(summary.itc.net.igst.amount).toBe(3_600n);
@@ -397,6 +542,52 @@ describe('buildGstr3bSummary', () => {
   });
 });
 
+describe('buildGstr3bSummary set-off', () => {
+  it('sets IGST credit off against CGST and SGST instead of carrying it forward', () => {
+    const localSale = ledgerEntryFromInvoiceIssued(invoiceIssuedPayload({ taxable: 100_000n }), {
+      eventId: evt(),
+      counterpartyGstin: GSTIN_A,
+    });
+    const interStatePurchase = ledgerEntryFromVendorBillRecorded(
+      vendorBillRecordedPayload({ taxable: 100_000n, interState: true }),
+      { eventId: evt(), counterpartyGstin: GSTIN_B },
+    );
+    const summary = buildGstr3bSummary(APRIL, [localSale, interStatePurchase]);
+    expect(summary.payable.cgst.output.amount).toBe(9_000n);
+    expect(summary.payable.cgst.netPayable.isZero()).toBe(true);
+    expect(summary.payable.sgst.netPayable.isZero()).toBe(true);
+    expect(summary.payable.igst).toMatchObject({
+      itc: Money.of(18_000, 'INR'),
+      netPayable: Money.of(0, 'INR'),
+      carriedForward: Money.of(0, 'INR'),
+    });
+  });
+
+  it('pays reverse-charge tax in cash even with credit to spare', () => {
+    const rcmBill = ledgerEntryFromVendorBillRecorded(
+      vendorBillRecordedPayload({
+        billId: 'vb-rcm',
+        taxable: 20_000n,
+        interState: true,
+        reverseCharge: true,
+      }),
+      { eventId: evt(), counterpartyGstin: null },
+    );
+    const purchase = ledgerEntryFromVendorBillRecorded(
+      vendorBillRecordedPayload({ billId: 'vb-local', taxable: 50_000n }),
+      { eventId: evt(), counterpartyGstin: GSTIN_B },
+    );
+    const summary = buildGstr3bSummary(APRIL, [rcmBill, purchase]);
+    expect(summary.payable.igst).toMatchObject({
+      output: Money.of(3_600, 'INR'),
+      itc: Money.of(3_600, 'INR'),
+      netPayable: Money.of(3_600, 'INR'),
+      carriedForward: Money.of(3_600, 'INR'),
+    });
+    expect(summary.payable.cgst.carriedForward.amount).toBe(4_500n);
+  });
+});
+
 describe('buildHsnSummary', () => {
   it('aggregates per HSN, rate and unit with derived heads', () => {
     const summary = buildHsnSummary(APRIL, fixtureLedger());
@@ -407,12 +598,12 @@ describe('buildHsnSummary', () => {
       [500n, 'PCS', 1],
       [1800n, 'PCS', 4],
     ]);
-    const eighteen = tea.find((r) => r.rateBasisPoints === 1800n);
-    expect(eighteen?.quantity?.toString()).toBe('8 pcs');
-    expect(eighteen?.taxable.amount).toBe(100_000n + 20_000_000n + 10_000n + 30_000n);
-    expect(eighteen?.igst.amount).toBe(18_000n + 3_600_000n);
-    expect(eighteen?.cgst.amount).toBe(900n + 2_700n);
-    expect(summary.totals.cgst.amount).toBe(eighteen!.cgst.amount + 1_250n);
+    const eighteen = first(tea.filter((r) => r.rateBasisPoints === 1800n));
+    expect(eighteen.quantity?.toString()).toBe('8 pcs');
+    expect(eighteen.taxable.amount).toBe(100_000n + 20_000_000n + 10_000n + 30_000n);
+    expect(eighteen.igst.amount).toBe(18_000n + 3_600_000n);
+    expect(eighteen.cgst.amount).toBe(900n + 2_700n);
+    expect(summary.totals.cgst.amount).toBe(eighteen.cgst.amount + 1_250n);
     // the 5% invoice carries one mixed line: implied 4.8% snaps to the invoice's 5% bucket
     expect(tea.find((r) => r.rateBasisPoints === 500n)?.taxable.amount).toBe(50_000n);
   });
@@ -463,7 +654,7 @@ describe('buildHsnSummary', () => {
       }),
       { eventId: evt(), counterpartyGstin: null },
     );
-    const split = splitLineTax(invoice, invoice.hsnLines[0]!);
+    const split = splitLineTax(invoice, first(invoice.hsnLines));
     expect(split).toEqual({ rateBasisPoints: 2800n, igst: 2800n, cgst: 0n, sgst: 0n, cess: 1200n });
     const summary = buildHsnSummary(APRIL, [invoice], {
       documentTypes: ['invoice', 'credit_note'],
@@ -488,11 +679,13 @@ describe('buildHsnSummary', () => {
     );
     const summary = buildHsnSummary(APRIL, [invoice]);
     expect(summary.rows[0]?.hsnSac).toBe('');
-    expect(summary.rows[0]!.cgst.amount + summary.rows[0]!.sgst.amount).toBe(1800n);
-    const noQuantity = { ...invoice, hsnLines: [{ ...invoice.hsnLines[0]!, quantity: null }] };
+    const row = first(summary.rows);
+    expect(row.cgst.amount + row.sgst.amount).toBe(1800n);
+    const line = first(invoice.hsnLines);
+    const noQuantity = { ...invoice, hsnLines: [{ ...line, quantity: null }] };
     expect(buildHsnSummary(APRIL, [noQuantity]).rows[0]?.uqc).toBe('OTH');
     const noBuckets = { ...invoice, rateBuckets: [] };
-    expect(splitLineTax(noBuckets, invoice.hsnLines[0]!).rateBasisPoints).toBe(1800n);
+    expect(splitLineTax(noBuckets, line).rateBasisPoints).toBe(1800n);
   });
 });
 
@@ -527,7 +720,16 @@ describe('exportGstr1Json', () => {
     expect(json.b2cl[0]).toMatchObject({ pos: '29', inv: [{ inum: 'INV-3', val: 236000 }] });
     expect(json.b2cl[0]?.inv[0]).not.toHaveProperty('pos');
     expect(json.b2cs).toEqual([
-      { sply_ty: 'INTRA', pos: '27', typ: 'OE', txval: 400, rt: 18, camt: 36, samt: 36, csamt: 0 },
+      {
+        sply_ty: 'INTRA',
+        pos: '27',
+        typ: 'OE',
+        txval: 390,
+        rt: 18,
+        camt: 35.1,
+        samt: 35.1,
+        csamt: 0,
+      },
     ]);
     expect(json.exp).toEqual([
       {
@@ -549,7 +751,7 @@ describe('exportGstr1Json', () => {
       val: 118,
       pos: '29',
     });
-    expect(json.cdnur[0]).toMatchObject({ typ: 'B2CL', ntty: 'C', val: 11.8 });
+    expect(json.cdnur).toEqual([]);
     expect(json.nil.inv).toEqual([
       { sply_ty: 'INTRB2B', expt_amt: 0, nil_amt: 0, ngsup_amt: 0 },
       { sply_ty: 'INTRAB2B', expt_amt: 0, nil_amt: 20, ngsup_amt: 0 },
