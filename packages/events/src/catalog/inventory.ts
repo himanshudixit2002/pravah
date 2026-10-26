@@ -50,4 +50,38 @@ export const InventoryIssued = defineEvent(
   }),
 );
 
-export const inventoryEvents = { StockLow, StockAdjusted, InventoryIssued } as const;
+/**
+ * Stock came back against an earlier issue (credit note, voided invoice, order return) at the cost
+ * it left with, so a consumer can reverse cost of goods sold for the returned part. A voided
+ * invoice also produces `InvoiceVoided`, whose handlers already reverse the whole issue: consumers
+ * distinguish the two through `sourceType`.
+ */
+export const InventoryReturned = defineEvent(
+  'InventoryReturned',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    sourceType: z.enum(['credit_note', 'invoice_void', 'order_return']),
+    sourceId: UuidSchema,
+    originalSourceType: z.enum(['invoice', 'order', 'prize']),
+    originalSourceId: UuidSchema,
+    lines: z.array(
+      z.object({
+        productId: UuidSchema,
+        variantId: UuidSchema,
+        locationId: UuidSchema,
+        quantity: QuantitySchema,
+        unitCost: MoneySchema,
+        totalCost: MoneySchema,
+      }),
+    ),
+    totalCost: MoneySchema,
+  }),
+);
+
+export const inventoryEvents = {
+  StockLow,
+  StockAdjusted,
+  InventoryIssued,
+  InventoryReturned,
+} as const;
