@@ -232,7 +232,6 @@ export {
 export { UnreadCountQuery, type UnreadCountDeps } from './application/use-cases/unread-count';
 
 // Infrastructure
-export * from './infrastructure/__contracts__';
 export {
   createInMemoryNotifications,
   createNotificationsModule,

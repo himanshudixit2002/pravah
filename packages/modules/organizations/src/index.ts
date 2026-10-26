@@ -225,11 +225,6 @@ export {
   type InMemoryOrganizationsOptions,
   type SupabaseOrganizationsOptions,
 } from './infrastructure/factories';
-export { organizationRepositoryContract } from './infrastructure/__contracts__/organization-repository.contract';
-export { membershipRepositoryContract } from './infrastructure/__contracts__/membership-repository.contract';
-export { roleRepositoryContract } from './infrastructure/__contracts__/role-repository.contract';
-export { settingsRepositoryContract } from './infrastructure/__contracts__/settings-repository.contract';
-export { inviteRepositoryContract } from './infrastructure/__contracts__/invite-repository.contract';
 export {
   FakeEntitlementService,
   createOrganizationsTestKit,

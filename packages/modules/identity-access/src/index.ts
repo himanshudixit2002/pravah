@@ -329,15 +329,3 @@ export {
 } from './infrastructure/supabase/client';
 export { mapAuthError, mapPostgrestError } from './infrastructure/supabase/errors';
 export { decodeJwtPayload, sessionIdFromTokens } from './infrastructure/supabase/jwt';
-export {
-  authGatewayContract,
-  type AuthGatewayHarness,
-} from './infrastructure/__contracts__/auth-gateway.contract';
-export {
-  sessionRegistryContract,
-  type SessionRegistryHarness,
-} from './infrastructure/__contracts__/session-registry.contract';
-export {
-  userProfileRepositoryContract,
-  type UserProfileRepositoryHarness,
-} from './infrastructure/__contracts__/user-profile-repository.contract';

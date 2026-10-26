@@ -249,14 +249,6 @@ export {
   type KeysetPosition,
 } from './infrastructure/keyset-cursor';
 export {
-  auditTrailContract,
-  type AuditStoreUnderTest,
-} from './infrastructure/__contracts__/audit-trail.contract';
-export {
-  impersonationSessionsContract,
-  type ImpersonationStoreUnderTest,
-} from './infrastructure/__contracts__/impersonation-sessions.contract';
-export {
   assembleAuditModule,
   createAuditModule,
   createDemoAudit,
