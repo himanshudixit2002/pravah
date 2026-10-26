@@ -44,10 +44,10 @@ Status values: done, in progress, not started, blocked.
 | 16 | Wire every module into both apps | not started | | |
 | 17 | Edge Functions, event worker, scheduled jobs | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/edge-functions-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 18 | Demo seed data | not started | | |
-| 19 | Web: sign-in, sign-up, onboarding | not started | | |
+| 19 | Web: sign-in, sign-up, onboarding | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-auth-onboarding-status.md` if it exists, then finish |
 | 20 | Web: public marketplace | not started | | |
 | 21 | Web: customer account | not started | | |
-| 22 | Web: dashboard home, company, team, settings, billing | not started | | |
+| 22 | Web: dashboard home, company, team, settings, billing | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-dashboard-company-status.md` if it exists, then finish |
 | 23 | Web: products, inventory, purchasing | not started | | |
 | 24 | Web: invoices, POS, orders, customers | not started | | |
 | 25 | Web: accounting, reports, GST | not started | | |
@@ -55,7 +55,7 @@ Status values: done, in progress, not started, blocked.
 | 27 | Web: platform admin console | not started | | |
 | 28 | Mobile: customer mode | not started | | |
 | 29 | Mobile: business mode | not started | | |
-| 30 | Documentation | not started | | |
+| 30 | Documentation | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/docs-status.md` if it exists, then finish |
 | 31 | End-to-end verification | not started | | |
 
 ## Cross-cutting fixes
