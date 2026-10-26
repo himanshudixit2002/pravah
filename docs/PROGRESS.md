@@ -27,20 +27,20 @@ Status values: done, in progress, not started, blocked.
 | - | tax module | done | 41a9e56 | review fixes finished: GSTR-1 note routing, statutory GSTR-3B set-off (property-tested), void-before-invoice placeholder, paged ledger reads, atomic rate batches, INR-only ledger; contract suites at `@pravah/tax/testing` (ADR-0085). 233 unit tests, 143 pgTAP assertions |
 | - | files module | done | fc586a7 | both blocking findings fixed and proven by tests: no anon or cross-tenant row reads (`files_public_ref` for public objects), split service-role storage and RLS db clients with row-before-URL ordering (ADR-0121); quota re-check on finalize; non-blocking findings fixed. 167 unit tests, 167 pgTAP assertions |
 | - | audit module | done | 59aad70 | reviewed, 2 blocking findings fixed (cursor tiebreaker, purge function grants) |
-| 2 | accounting module | in progress | | partial and uncommitted: about 164 source files and a migration exist, the pgTAP file and LLD are missing, typecheck, lint and tests fail. `packages/events/src/catalog/accounting.ts` also has uncommitted additions that belong to it. Audit what exists against the brief and finish it |
-| 3 | inventory module | not started | | |
+| 2 | accounting module | in progress | | pgTAP file and LLD were being written; contract suites must move to `@pravah/accounting/testing`. Read `docs/handoff/accounting-status.md` if it exists, audit against the brief, finish |
+| 3 | inventory module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/inventory-status.md` if it exists, audit against the brief, finish, run its checks |
 | 4 | sales module | not started | | |
 | 5 | purchasing module | not started | | |
-| 6 | marketplace module | not started | | |
-| 7 | reporting module | not started | | |
-| 8 | platform-admin module | not started | | |
+| 6 | marketplace module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/marketplace-status.md` if it exists, audit against the brief, finish, run its checks |
+| 7 | reporting module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/reporting-status.md` if it exists, audit against the brief, finish, run its checks |
+| 8 | platform-admin module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/platform-admin-status.md` if it exists, audit against the brief, finish, run its checks |
 | 9 | payments module | not started | | |
 | 10 | rewards module | not started | | |
 | 11 | reviews module | not started | | |
 | 12 | orders-fulfillment module | not started | | |
 | 13 | engagement module | not started | | |
-| 14 | Web shell | not started | | `apps/web` still holds only the create-next-app starter files |
-| 15 | Mobile shell | not started | | `apps/mobile` still holds only the create-expo-app template |
+| 14 | Web shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/web-shell-status.md` if it exists, audit against the brief, finish, run its checks |
+| 15 | Mobile shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/mobile-shell-status.md` if it exists, audit against the brief, finish, run its checks |
 | 16 | Wire every module into both apps | not started | | |
 | 17 | Edge Functions, event worker, scheduled jobs | not started | | |
 | 18 | Demo seed data | not started | | |
@@ -71,3 +71,4 @@ Nothing yet.
 
 - 2026-10-21: hand-off from the Claude Code session. A background workflow was still finishing the wave-1 reviews and fixes and may have started later modules and the app shells, leaving uncommitted work. Start with Step 1 of `docs/HANDOFF.md`: the code, not this table, decides what is finished.
 - 2026-10-22: the Claude Code session ended. Its last workflow was cut off by a usage limit: only the audit fix finished (committed as 59aad70). Files, customers, catalog, tax and accounting hold interrupted, uncommitted edits, described in the table above. Nothing else is running in this folder.
+- 2026-10-26: new session (repository now at `/Users/himanshudixit/Developer/Products/pravah`; Colima and the Supabase stack were restarted and the images re-pulled). Finished and committed: the tax, files, catalog and customers fixes, Vitest contract suites moved out of four runtime entries, and the stricter `db-test.sh`. Work ran as parallel sub-agents in this checkout, one per item, each touching only its own files, with the coordinator verifying (`scripts/status.sh <item>`) and committing. The rules every sub-agent followed, plus the binding lessons learned this run, are in `docs/handoff/agent-rules.md`: give them to any agent you start. The usage limit stopped seven agents mid-item (accounting, inventory, reporting, marketplace, platform-admin, web shell, mobile shell); their partial work is saved, with status notes in `docs/handoff/<item>-status.md` where the agent managed to write one. Resume with HANDOFF Step 1, then build in dependency waves: (a) finish accounting, inventory, reporting, marketplace, platform-admin and the two shells; (b) sales and purchasing (need inventory); (c) payments, rewards and reviews (need sales; rewards and reviews also need platform-admin); (d) orders-fulfillment (needs payments and marketplace) and engagement (needs rewards); then items 16 onward in order. Remind rewards and engagement of ADR-0075 (fold per-customer rows on `CustomerMerged`). Before items 18 and 19, enable an SMS provider for phone OTP (HANDOFF section 9) and restart the stack only when no agent is running database tests.
