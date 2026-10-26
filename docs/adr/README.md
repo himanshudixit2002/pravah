@@ -61,6 +61,8 @@ Every record in this folder on 2026-10-26 (28 records). Add a row in the same ch
 
 | ADR | Decision | Status |
 | --- | --- | --- |
+| [0066](./0066-purchasing-stock-and-ledger-integration.md) | Purchasing moves stock in its own transaction and feeds the ledger through events | Accepted |
+| [0067](./0067-purchasing-amounts-and-vendor-bank-details.md) | Purchase document amounts and vendor bank details | Accepted |
 | [0074](./0074-customer-link-codes-stored-server-side.md) | Customer link codes are stored and QR links resolved server-side only | Accepted, 2026-10-26 |
 | [0075](./0075-customer-merge-repoints-references-owners-fold-aggregates.md) | A customer merge repoints references; owners fold per-customer aggregates on `CustomerMerged` | Accepted, 2026-10-26 |
 
@@ -80,6 +82,8 @@ Every record in this folder on 2026-10-26 (28 records). Add a row in the same ch
 | [0120](./0120-file-ownership-buckets-and-signed-access.md) | Files have an owner, two buckets and signed private access | Accepted, 2026-10-21; decision 3 amended by ADR-0121 |
 | [0121](./0121-private-file-rows-and-split-storage-clients.md) | File rows stay private; bytes and rows use separate clients | Accepted, 2026-10-26 |
 | [0122](./0122-audit-trail-recording-and-retention.md) | Audit trail recording, immutability and retention | Accepted |
+| [0125](./0125-marketplace-public-read-models.md) | Anonymous marketplace reads go through public read models with column grants | Accepted |
+| [0126](./0126-targeted-message-audience-fixed-at-publish.md) | A targeted message's audience is fixed at publish time; one message per segment per hour | Accepted |
 | [0127](./0127-reporting-order-independent-read-models.md) | Reporting read models are order-independent projections | Accepted, 2026-10-26 |
 | [0128](./0128-platform-admin-audit-in-transaction.md) | Platform-admin writes its audit entry in the same transaction | Accepted, 2026-10-26 |
 | [0129](./0129-impersonation-tokens.md) | Impersonation ("view as") tokens | Accepted, 2026-10-26 |
