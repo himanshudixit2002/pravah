@@ -65,6 +65,8 @@ Status values: done, in progress, not started, blocked.
 
 - Security: Supabase's default privileges grant every new `public` function and table to anon and authenticated, so functions revoked only from `public` stayed callable with the anon key. 73f8107 makes the pgTAP harness reproduce those default privileges; 4f44b8f revokes by name in identity-access, organizations, billing-plans, notifications, customers, catalog and inventory (grant-matrix tests in each) and adds `scripts/audit-grants.sh`. The foundation and audit migrations followed (grant matrices in foundation.sql and audit.sql); the grants audit passes on a fresh database built from every committed migration. Every module still being built must set grants by name (their agents know); rerun `scripts/audit-grants.sh` against the main database after the next `pnpm db:reset`.
 
+- Cross-module follow-ups (in progress, agents running): accounting posts `DebitNoteIssued`, reverses on `VendorBillVoided`, reverses COGS on `InventoryReturned` and gains a cross-organization depreciation sweep; tax reverses GST input on `VendorBillVoided`; notifications gains `report.ready` and `VendorBillDue` templates and pluggable channel types; files gains a user-owned JSON purpose with server-side upload (data export) and a review-photo purpose.
+
 ## Blocked
 
 Nothing blocked. Open design notes from the docs review: the root now depends on `@pravah/config` (fed660c), so `tsconfig.scripts.json` resolves; adding a new notification channel type needs core edits in notifications (the SPEC wants a plug-in point); the tax port accepts only Indian GST state codes.
