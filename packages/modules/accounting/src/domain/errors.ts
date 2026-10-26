@@ -2,7 +2,7 @@ import { defineError } from '@pravah/kernel';
 
 /**
  * Accounting errors with stable codes. SQL functions raise `'<CODE>: message'` with the same codes,
- * so the Supabase adapters map database failures onto these factories (infrastructure/supabase/errors.ts).
+ * so the Supabase adapters map database failures onto these factories (`mapSupabaseError`).
  */
 export const AccountingErrors = {
   AccountNotFound: defineError('ACCT_ACCOUNT_NOT_FOUND', 'That ledger account does not exist'),
@@ -110,6 +110,15 @@ export const AccountingErrors = {
   FixedAssetDisposed: defineError(
     'ACCT_FIXED_ASSET_DISPOSED',
     'This fixed asset was already disposed of',
+  ),
+  SystemAccountProtected: defineError(
+    'ACCT_SYSTEM_ACCOUNT_PROTECTED',
+    'System accounts keep their role: they cannot be deactivated or moved to another type',
+  ),
+  InvalidSettings: defineError('ACCT_SETTINGS_INVALID', 'The accounting settings are invalid'),
+  PreviousYearOpen: defineError(
+    'ACCT_PREVIOUS_YEAR_OPEN',
+    'Close the earlier fiscal years first, so each year closes into retained earnings once',
   ),
 } as const;
 

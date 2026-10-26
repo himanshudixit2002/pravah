@@ -3,7 +3,7 @@ import { type EntitlementService, type IdGenerator } from '@pravah/kernel';
 import {
   type AccountRepository,
   type AccountingExportAdapter,
-  type AccountingSettingsReader,
+  type AccountingSettingsRepository,
   type BankAccountRepository,
   type BudgetRepository,
   type ExchangeRateRepository,
@@ -35,7 +35,7 @@ export interface AccountingDeps {
   readonly fixedAssets: FixedAssetRepository;
   readonly recurring: RecurringJournalRepository;
   readonly reports: ReportReadModel;
-  readonly settings: AccountingSettingsReader;
+  readonly settings: AccountingSettingsRepository;
   readonly exchangeRates: ExchangeRateRepository;
   readonly exporters: readonly AccountingExportAdapter[];
   readonly statementParsers: readonly StatementParser[];

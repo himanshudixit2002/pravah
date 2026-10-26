@@ -7,3 +7,4 @@ export * from './reports';
 export * from './budgets';
 export * from './assets';
 export * from './export';
+export * from './settings';

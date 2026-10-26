@@ -4,13 +4,18 @@ import {
   ok,
   type AsyncResult,
   type OrganizationId,
-  type UserId,
+  type Result,
 } from '@pravah/kernel';
+import { type IsoDate } from '../../domain/dates';
 import { AccountingErrors } from '../../domain/errors';
 import { type FiscalYearId, type PeriodId } from '../../domain/ids';
 import { type Journal } from '../../domain/journal';
-import { type AccountingPeriod, type FiscalYear } from '../../domain/period';
-import { type CloseFiscalYearCommand, type PeriodRepository } from '../../domain/ports';
+import { transitionPeriod, type AccountingPeriod, type FiscalYear } from '../../domain/period';
+import {
+  type CloseFiscalYearCommand,
+  type PeriodChangeOptions,
+  type PeriodRepository,
+} from '../../domain/ports';
 import { type InMemoryAccountingDatabase } from './database';
 
 export class InMemoryPeriodRepository implements PeriodRepository {
@@ -23,11 +28,7 @@ export class InMemoryPeriodRepository implements PeriodRepository {
 
   listFiscalYears(organizationId: OrganizationId): AsyncResult<readonly FiscalYear[]> {
     return Promise.resolve(
-      ok(
-        [...this.db.fiscalYears.values()]
-          .filter((f) => f.organizationId === organizationId)
-          .sort((a, b) => a.startDate.localeCompare(b.startDate)),
-      ),
+      ok(this.db.yearsOf(organizationId).sort((a, b) => a.startDate.localeCompare(b.startDate))),
     );
   }
 
@@ -55,48 +56,49 @@ export class InMemoryPeriodRepository implements PeriodRepository {
 
   ensurePeriodFor(
     organizationId: OrganizationId,
-    date: Parameters<InMemoryAccountingDatabase['ensurePeriod']>[1],
+    date: IsoDate,
     fiscalYearStartMonth: number,
-  ) {
+  ): AsyncResult<{ fiscalYear: FiscalYear; period: AccountingPeriod }> {
     return Promise.resolve(ok(this.db.ensurePeriod(organizationId, date, fiscalYearStartMonth)));
   }
 
-  lock(period: AccountingPeriod, by: UserId, at: Date): AsyncResult<AccountingPeriod> {
-    return this.setStatus(period, 'locked', by, at);
+  lock(period: AccountingPeriod, options: PeriodChangeOptions): AsyncResult<AccountingPeriod> {
+    return Promise.resolve(this.change(period, 'lock', options));
   }
 
-  unlock(period: AccountingPeriod, by: UserId, at: Date): AsyncResult<AccountingPeriod> {
-    return this.setStatus(period, 'open', by, at);
+  unlock(period: AccountingPeriod, options: PeriodChangeOptions): AsyncResult<AccountingPeriod> {
+    return Promise.resolve(this.change(period, 'unlock', options));
   }
 
-  private setStatus(
+  private change(
     period: AccountingPeriod,
-    status: AccountingPeriod['status'],
-    by: UserId,
-    at: Date,
-  ): AsyncResult<AccountingPeriod> {
+    event: 'lock' | 'unlock',
+    options: PeriodChangeOptions,
+  ): Result<AccountingPeriod> {
     const stored = this.db.periods.get(period.id);
-    if (!stored)
-      return Promise.resolve(err(AccountingErrors.PeriodNotFound({ periodId: period.id })));
+    if (stored?.organizationId !== period.organizationId)
+      return err(AccountingErrors.PeriodNotFound({ periodId: period.id }));
     if (stored.version !== period.version)
-      return Promise.resolve(
-        err(
-          CommonErrors.Conflict({
-            record: 'period',
-            actual: stored.version,
-            expected: period.version,
-          }),
-        ),
+      return err(
+        CommonErrors.Conflict({
+          record: 'period',
+          actual: stored.version,
+          expected: period.version,
+        }),
       );
+    const moved = transitionPeriod(stored.status, event);
+    if (!moved.ok) return moved;
+    if (event === 'unlock' && this.db.fiscalYears.get(stored.fiscalYearId)?.status === 'closed')
+      return err(AccountingErrors.FiscalYearClosed({ fiscalYearId: stored.fiscalYearId }));
     const saved: AccountingPeriod = {
       ...stored,
-      status,
-      lockedBy: status === 'locked' ? by : null,
-      lockedAt: status === 'locked' ? at : null,
+      status: moved.value,
+      lockedBy: moved.value === 'locked' ? options.by : null,
+      lockedAt: moved.value === 'locked' ? options.at : null,
       version: stored.version + 1,
     };
     this.db.periods.set(saved.id, saved);
-    return Promise.resolve(ok(saved));
+    return ok(saved);
   }
 
   closeFiscalYear(input: CloseFiscalYearCommand): AsyncResult<{
@@ -105,20 +107,32 @@ export class InMemoryPeriodRepository implements PeriodRepository {
     nextFiscalYear: FiscalYear;
   }> {
     const stored = this.db.fiscalYears.get(input.fiscalYear.id);
-    if (!stored)
+    if (stored?.organizationId !== input.fiscalYear.organizationId)
       return Promise.resolve(
         err(AccountingErrors.FiscalYearNotFound({ fiscalYearId: input.fiscalYear.id })),
       );
     if (stored.status === 'closed')
       return Promise.resolve(err(AccountingErrors.FiscalYearClosed({ fiscalYearId: stored.id })));
+    const earlier = this.db
+      .yearsOf(stored.organizationId)
+      .find((y) => y.status === 'open' && y.endDate < stored.startDate);
+    if (earlier !== undefined)
+      return Promise.resolve(err(AccountingErrors.PreviousYearOpen({ fiscalYearId: earlier.id })));
     let closingJournal: Journal | null = null;
     if (input.closingJournal !== null) {
-      const posted = this.db.postJournal(input.closingJournal, {
-        periodId: input.closingPeriodId,
-        fiscalYearLabel: stored.label,
-        by: input.by,
-        at: input.at,
-      });
+      // The closing entries may land in a final month that is already locked: the year is sealed next.
+      const posted = this.db.postJournal(
+        input.closingJournal,
+        {
+          periodId: input.closingPeriodId,
+          fiscalYearLabel: stored.label,
+          by: input.by,
+          at: input.at,
+          correlationId: input.correlationId,
+          causationId: null,
+        },
+        { allowLockedPeriod: true },
+      );
       if (!posted.ok) return Promise.resolve(posted);
       closingJournal = posted.value;
     }

@@ -1,4 +1,4 @@
-import { unwrapOrThrow } from '@pravah/kernel';
+import { asId, unwrapOrThrow } from '@pravah/kernel';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   createAccountingTestKit,
@@ -232,7 +232,7 @@ describe('manual journals', () => {
       kit.memberContext(
         TEST_ACCOUNTANT,
         ['ledger.post'],
-        ['00000000-0000-4000-8000-00000000b001' as never],
+        [asId<'BranchId'>('00000000-0000-4000-8000-00000000b001')],
       ),
     );
     expect(!otherBranch.ok && otherBranch.error.code).toBe('FORBIDDEN');

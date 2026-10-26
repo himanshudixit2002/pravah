@@ -1,18 +1,27 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
-import { ok, type AsyncResult, type OrganizationId, type UserId } from '@pravah/kernel';
+import { ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
 import { z } from 'zod';
 import { type IsoDate } from '../../domain/dates';
 import { type FiscalYearId, type PeriodId } from '../../domain/ids';
 import { Journal } from '../../domain/journal';
 import { type AccountingPeriod, type FiscalYear } from '../../domain/period';
-import { type CloseFiscalYearCommand, type PeriodRepository } from '../../domain/ports';
-import { many, one, required } from './client';
+import {
+  type CloseFiscalYearCommand,
+  type PeriodChangeOptions,
+  type PeriodRepository,
+} from '../../domain/ports';
+import {
+  asClientLike,
+  many,
+  one,
+  required,
+  type AccountingClient,
+  type SupabaseClientLike,
+} from './client';
 import {
   FiscalYearRowSchema,
   JournalRowSchema,
   PeriodRowSchema,
   toFiscalYear,
-  toJournalJson,
   toJournalProps,
   toPeriod,
 } from './rows';
@@ -24,8 +33,13 @@ const CloseResultSchema = z.object({
   next_fiscal_year: FiscalYearRowSchema,
 });
 
+/** Fiscal years and periods are written only by SQL functions (creation, lock, unlock, close). */
 export class SupabasePeriodRepository implements PeriodRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async findFiscalYear(
     organizationId: OrganizationId,
@@ -88,12 +102,12 @@ export class SupabasePeriodRepository implements PeriodRepository {
     return ok(rows.value.map(toPeriod));
   }
 
+  /** The function reads the organisation's own fiscal start month; the argument serves the in-memory twin. */
   async ensurePeriodFor(
     organizationId: OrganizationId,
     date: IsoDate,
     _fiscalYearStartMonth: number,
-  ) {
-    // The function reads the organisation's own fiscal start month; the argument is for the in-memory twin.
+  ): AsyncResult<{ fiscalYear: FiscalYear; period: AccountingPeriod }> {
     const result = await required(
       this.supabase.rpc('acct_ensure_period', { p_org: organizationId, p_date: date }),
       EnsureResultSchema,
@@ -106,40 +120,45 @@ export class SupabasePeriodRepository implements PeriodRepository {
     });
   }
 
-  async lock(period: AccountingPeriod, _by: UserId, _at: Date): AsyncResult<AccountingPeriod> {
+  lock(period: AccountingPeriod, options: PeriodChangeOptions): AsyncResult<AccountingPeriod> {
+    return this.change('acct_lock_period', period, options);
+  }
+
+  unlock(period: AccountingPeriod, options: PeriodChangeOptions): AsyncResult<AccountingPeriod> {
+    return this.change('acct_unlock_period', period, options);
+  }
+
+  /** The function stamps the caller and the time itself; `options` carries the correlation id. */
+  private async change(
+    fn: 'acct_lock_period' | 'acct_unlock_period',
+    period: AccountingPeriod,
+    options: PeriodChangeOptions,
+  ): AsyncResult<AccountingPeriod> {
     const row = await required(
-      this.supabase.rpc('acct_lock_period', {
+      this.supabase.rpc(fn, {
         p_period_id: period.id,
         p_expected_version: period.version,
+        p_correlation_id: options.correlationId,
       }),
       PeriodRowSchema,
-      'acct_lock_period',
+      fn,
     );
     if (!row.ok) return row;
     return ok(toPeriod(row.value));
   }
 
-  async unlock(period: AccountingPeriod, _by: UserId, _at: Date): AsyncResult<AccountingPeriod> {
-    const row = await required(
-      this.supabase.rpc('acct_unlock_period', {
-        p_period_id: period.id,
-        p_expected_version: period.version,
-      }),
-      PeriodRowSchema,
-      'acct_unlock_period',
-    );
-    if (!row.ok) return row;
-    return ok(toPeriod(row.value));
-  }
-
-  async closeFiscalYear(input: CloseFiscalYearCommand) {
+  /** The database builds the closing lines itself; the journal contributes its id and narration. */
+  async closeFiscalYear(input: CloseFiscalYearCommand): AsyncResult<{
+    fiscalYear: FiscalYear;
+    closingJournal: Journal | null;
+    nextFiscalYear: FiscalYear;
+  }> {
+    const closing = input.closingJournal?.snapshot() ?? null;
     const result = await required(
       this.supabase.rpc('acct_close_fiscal_year', {
         p_fy_id: input.fiscalYear.id,
-        p_journal:
-          input.closingJournal === null
-            ? null
-            : toJournalJson(input.closingJournal, input.closingPeriodId),
+        p_journal: closing === null ? null : { id: closing.id, narration: closing.narration },
+        p_correlation_id: input.correlationId,
       }),
       CloseResultSchema,
       'acct_close_fiscal_year',

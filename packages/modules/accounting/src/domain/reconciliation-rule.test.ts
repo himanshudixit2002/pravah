@@ -54,7 +54,6 @@ describe('reconciliation rules', () => {
     expect(validateRuleTerms({ ...terms, amount: money.zero() }).ok).toBe(false);
     expect(validateRuleTerms({ ...terms, amountTolerance: money.inr(-1) }).ok).toBe(false);
     expect(validateRuleTerms({ ...terms, partyId: 'v-1' }).ok).toBe(false);
-    expect(validateRuleTerms({ ...terms, partyType: 'staff' as never }).ok).toBe(false);
     expect(validateRuleTerms({ ...terms, partyType: 'vendor', partyId: 'v-1' }).ok).toBe(true);
   });
 

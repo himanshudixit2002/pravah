@@ -2,7 +2,7 @@ import { err, type Result } from '@pravah/kernel';
 import { type ParsedStatementRow } from '../../domain/bank';
 import { AccountingErrors } from '../../domain/errors';
 import { type StatementFileFormat, type StatementParser } from '../../domain/ports';
-import { parseStatementCsv } from '../../domain/statement-csv';
+import { parseStatementCsv, type StatementColumnMapping } from '../../domain/statement-csv';
 
 /** CSV exports from Indian banks (date, narration, debit, credit, balance, or a signed amount). */
 export class CsvStatementParser implements StatementParser {
@@ -12,10 +12,11 @@ export class CsvStatementParser implements StatementParser {
     content: string;
     format: StatementFileFormat;
     currency: string;
+    columns?: StatementColumnMapping | undefined;
   }): Result<readonly ParsedStatementRow[]> {
     if (input.format !== 'csv')
       return err(AccountingErrors.StatementFormatUnsupported({ format: input.format }));
-    return parseStatementCsv(input.content, input.currency);
+    return parseStatementCsv(input.content, input.currency, input.columns ?? {});
   }
 }
 

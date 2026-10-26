@@ -3,19 +3,13 @@ import { type IsoDate } from '../../domain/dates';
 import { type AccountId } from '../../domain/ids';
 import { JOURNAL_SOURCE_TYPES, type JournalProps } from '../../domain/journal';
 import { type PartyType } from '../../domain/journal-line';
-import {
-  type BalanceQuery,
-  type LedgerEntryQuery,
-  type ReportReadModel,
-  type AccountingSettingsReader,
-} from '../../domain/ports';
+import { type BalanceQuery, type LedgerEntryQuery, type ReportReadModel } from '../../domain/ports';
 import {
   type AccountBalanceRow,
   type LedgerEntry,
   type MonthlyMovementRow,
   type PartyEntry,
 } from '../../domain/reports';
-import { type AccountingSettings } from '../../domain/settings';
 import { type InMemoryAccountingDatabase } from './database';
 
 /** Computes every report input from the posted journals in memory. */
@@ -113,6 +107,7 @@ export class InMemoryReportReadModel implements ReportReadModel {
         continue;
       for (const line of journal.lines) {
         if (query.accountId !== undefined && line.accountId !== query.accountId) continue;
+        if (query.accountIds !== undefined && !query.accountIds.includes(line.accountId)) continue;
         if (query.branchId != null && (line.branchId ?? journal.branchId) !== query.branchId)
           continue;
         if (query.partyType !== undefined && line.partyType !== query.partyType) continue;
@@ -185,17 +180,4 @@ function toEntry(journal: JournalProps, line: JournalProps['lines'][number]): Le
     taxRateBasisPoints: line.taxRateBasisPoints,
     lineNarration: line.narration,
   };
-}
-
-/** Settings per organisation; tests call `set` to opt into approval or loyalty accrual. */
-export class InMemoryAccountingSettingsReader implements AccountingSettingsReader {
-  constructor(private readonly db: InMemoryAccountingDatabase) {}
-
-  get(organizationId: OrganizationId): AsyncResult<AccountingSettings> {
-    return Promise.resolve(ok(this.db.settingsOf(organizationId)));
-  }
-
-  set(organizationId: OrganizationId, settings: Partial<AccountingSettings>): void {
-    this.db.settings.set(organizationId, { ...this.db.settingsOf(organizationId), ...settings });
-  }
 }

@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   decodeCursor,
   encodeCursor,
@@ -16,16 +15,30 @@ import {
   type JournalFilter,
   type JournalRepository,
   type PostJournalOptions,
+  type ReverseJournalCommand,
 } from '../../domain/ports';
-import { many, one, required } from './client';
-import { JournalRowSchema, toJournalJson, toJournalProps } from './rows';
+import {
+  asClientLike,
+  many,
+  one,
+  required,
+  type AccountingClient,
+  type SupabaseClientLike,
+} from './client';
+import { JournalRowSchema, toJournalJson, toJournalProps, traceOf } from './rows';
 
 const TABLE = 'journals';
 const SELECT = '*, journal_lines(*)';
 const ReverseResultSchema = z.object({ original: JournalRowSchema, reversal: JournalRowSchema });
+const CursorSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), id: z.uuid() });
 
+/** Reads through RLS (`ledger.view`); every write is a SQL function (drafts, posting, reversal). */
 export class SupabaseJournalRepository implements JournalRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async findById(organizationId: OrganizationId, id: JournalId): AsyncResult<Journal | null> {
     const row = await one(
@@ -53,7 +66,6 @@ export class SupabaseJournalRepository implements JournalRepository {
         .eq('organization_id', organizationId)
         .eq('source_type', sourceType)
         .eq('source_id', sourceId)
-        .limit(1)
         .maybeSingle(),
       JournalRowSchema,
     );
@@ -72,13 +84,13 @@ export class SupabaseJournalRepository implements JournalRepository {
     if (filter.to !== undefined) query = query.lte('journal_date', filter.to);
     if (filter.sourceType !== undefined) query = query.eq('source_type', filter.sourceType);
     if (filter.branchId !== undefined) query = query.eq('branch_id', filter.branchId);
-    const cursor =
-      page.cursor === undefined ? null : decodeCursor<{ date: string; id: string }>(page.cursor);
-    if (cursor !== null) {
-      // Keyset: strictly before the cursor in (journal_date desc, id desc) order.
-      query = query.or(
-        `journal_date.lt.${cursor.date},and(journal_date.eq.${cursor.date},id.lt.${cursor.id})`,
-      );
+    const cursor = CursorSchema.safeParse(
+      page.cursor === undefined ? null : decodeCursor(page.cursor),
+    );
+    if (cursor.success) {
+      // Keyset with the id tiebreaker: strictly after the cursor in (journal_date desc, id desc).
+      const { date, id } = cursor.data;
+      query = query.or(`journal_date.lt.${date},and(journal_date.eq.${date},id.lt.${id})`);
     }
     const rows = await many(
       query
@@ -98,7 +110,7 @@ export class SupabaseJournalRepository implements JournalRepository {
     const row = await required(
       this.supabase.rpc('acct_save_draft_journal', {
         p_org: journal.organizationId,
-        p_journal: toJournalJson(journal, null),
+        p_journal: toJournalJson(journal),
       }),
       JournalRowSchema,
       'acct_save_draft_journal',
@@ -111,7 +123,7 @@ export class SupabaseJournalRepository implements JournalRepository {
     const row = await required(
       this.supabase.rpc('acct_post_journal', {
         p_org: journal.organizationId,
-        p_journal: toJournalJson(journal, options.periodId),
+        p_journal: toJournalJson(journal, traceOf(options)),
       }),
       JournalRowSchema,
       'acct_post_journal',
@@ -121,17 +133,17 @@ export class SupabaseJournalRepository implements JournalRepository {
   }
 
   async reverse(
-    original: Journal,
-    reversal: Journal,
-    _options: PostJournalOptions,
+    command: ReverseJournalCommand,
   ): AsyncResult<{ original: Journal; reversal: Journal }> {
-    const r = reversal.snapshot();
+    const r = command.reversal.snapshot();
     const result = await required(
       this.supabase.rpc('acct_reverse_journal', {
-        p_journal_id: original.id,
+        p_journal_id: command.original.id,
         p_date: r.journalDate,
-        p_reason: r.narration,
+        p_reason: command.reason,
         p_reversal_id: r.id,
+        p_correlation_id: command.posting.correlationId,
+        p_causation_id: command.posting.causationId,
       }),
       ReverseResultSchema,
       'acct_reverse_journal',

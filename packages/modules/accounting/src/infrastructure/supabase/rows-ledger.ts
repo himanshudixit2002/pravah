@@ -19,7 +19,7 @@ import {
   type AccountingPeriod,
   type FiscalYear,
 } from '../../domain/period';
-import { type NewAccountRecord } from '../../domain/ports';
+import { type NewAccountRecord, type PostJournalOptions } from '../../domain/ports';
 
 /** Postgres timestamps arrive in several ISO spellings; parse leniently into a Date. */
 export const TimestampSchema = z
@@ -175,8 +175,18 @@ export function toJournalProps(row: JournalRow): JournalProps {
   };
 }
 
+/** Request metadata carried onto the `JournalPosted` envelope the SQL function appends. */
+export interface JournalTrace {
+  readonly periodId: PeriodId | null;
+  readonly correlationId: string | null;
+  readonly causationId: string | null;
+}
+
 /** The jsonb document `acct_post_journal` / `acct_save_draft_journal` accept. */
-export function toJournalJson(journal: Journal, periodId: PeriodId | null) {
+export function toJournalJson(
+  journal: Journal,
+  trace: JournalTrace = { periodId: null, correlationId: null, causationId: null },
+) {
   const p = journal.snapshot();
   return {
     id: p.id,
@@ -187,9 +197,11 @@ export function toJournalJson(journal: Journal, periodId: PeriodId | null) {
     branchId: p.branchId,
     currency: p.currency,
     attachmentFileIds: [...p.attachmentFileIds],
-    reversesJournalId: p.reversesJournalId,
-    periodId,
     status: p.status,
+    version: p.version,
+    periodId: trace.periodId,
+    correlationId: trace.correlationId,
+    causationId: trace.causationId,
     lines: p.lines.map((l) => ({
       accountId: l.accountId,
       debitMinor: l.debit.amount.toString(),
@@ -256,4 +268,15 @@ export function toPeriod(row: PeriodRow): AccountingPeriod {
     lockedAt: row.locked_at,
     version: row.version,
   };
+}
+
+/** Trace of a posting (period, correlation, causation) for `toJournalJson`. */
+export function traceOf(options: PostJournalOptions | null): JournalTrace {
+  return options === null
+    ? { periodId: null, correlationId: null, causationId: null }
+    : {
+        periodId: options.periodId,
+        correlationId: options.correlationId,
+        causationId: options.causationId,
+      };
 }

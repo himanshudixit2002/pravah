@@ -70,13 +70,21 @@ export class ExportToTallyUseCase {
         a.journalDate.localeCompare(b.journalDate) ||
         (a.number ?? '').localeCompare(b.number ?? ''),
     );
-    return exporter.export({
+    const file = exporter.export({
       organizationId: orgId.value,
       organizationName: settings.value.organizationName,
       accounts: accounts.value,
       journals,
       from,
       to,
+    });
+    if (!file.ok) return file;
+    return ok({
+      format: file.value.format,
+      fileName: file.value.fileName,
+      mediaType: file.value.mediaType,
+      content: file.value.content,
+      journalCount: file.value.journalCount,
     });
   }
 }

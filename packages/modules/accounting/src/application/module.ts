@@ -8,6 +8,7 @@ import { CreateAccountUseCase } from './create-account';
 import { CreateBankAccountUseCase } from './create-bank-account';
 import { CreateRecurringJournalUseCase } from './create-recurring-journal';
 import { type AccountingDeps } from './deps';
+import { DisposeFixedAssetUseCase } from './dispose-fixed-asset';
 import { ExportToTallyUseCase } from './export-to-tally';
 import { autoPostingHandlers } from './handlers/auto-post';
 import { invoiceVoidedHandler } from './handlers/invoice-voided';
@@ -30,6 +31,9 @@ import { GetJournalQuery, ListJournalsQuery } from './queries/get-journal';
 import { GetPartyStatementQuery } from './queries/get-party-statement';
 import { GetProfitAndLossQuery } from './queries/get-profit-and-loss';
 import { GetPurchaseRegisterQuery, GetSalesRegisterQuery } from './queries/get-registers';
+import { GetAccountingSettingsQuery } from './queries/get-settings';
+import { GetAccountingStatusQuery } from './queries/get-status';
+import { GetTaxSummaryQuery } from './queries/get-tax-summary';
 import { GetTrialBalanceQuery } from './queries/get-trial-balance';
 import { ListAccountsQuery } from './queries/list-accounts';
 import { GetDepreciationScheduleQuery, ListFixedAssetsQuery } from './queries/list-assets';
@@ -43,19 +47,25 @@ import { ListBudgetsQuery, ListRecurringJournalsQuery } from './queries/list-mis
 import { EnsurePeriodQuery, ListFiscalYearsQuery, ListPeriodsQuery } from './queries/list-periods';
 import { ReconcileUseCase } from './reconcile';
 import { RecordTransferUseCase } from './record-transfer';
+import { RejectJournalUseCase } from './reject-journal';
 import { ReverseJournalUseCase } from './reverse-journal';
 import { RunDepreciationUseCase } from './run-depreciation';
 import { RunRecurringJournalsUseCase } from './run-recurring-journals';
 import { SaveReconciliationRuleUseCase } from './save-reconciliation-rule';
 import { SetBudgetUseCase } from './set-budget';
+import { UpdateAccountUseCase } from './update-account';
+import { UpdateAccountingPolicyUseCase } from './update-accounting-policy';
 
 /** Every use case, query and handler of the context, wired to one set of dependencies. */
 export interface AccountingModule {
   readonly useCases: {
     readonly initializeChart: InitializeChartUseCase;
     readonly createAccount: CreateAccountUseCase;
+    readonly updateAccount: UpdateAccountUseCase;
+    readonly updateAccountingPolicy: UpdateAccountingPolicyUseCase;
     readonly postManualJournal: PostManualJournalUseCase;
     readonly approveJournal: ApproveJournalUseCase;
+    readonly rejectJournal: RejectJournalUseCase;
     readonly reverseJournal: ReverseJournalUseCase;
     readonly createRecurringJournal: CreateRecurringJournalUseCase;
     readonly runRecurringJournals: RunRecurringJournalsUseCase;
@@ -73,6 +83,7 @@ export interface AccountingModule {
     readonly setBudget: SetBudgetUseCase;
     readonly addFixedAsset: AddFixedAssetUseCase;
     readonly runDepreciation: RunDepreciationUseCase;
+    readonly disposeFixedAsset: DisposeFixedAssetUseCase;
     readonly exportToTally: ExportToTallyUseCase;
   };
   readonly queries: {
@@ -103,6 +114,9 @@ export interface AccountingModule {
     readonly getExpensesByCategory: GetExpensesByCategoryQuery;
     readonly comparePeriods: ComparePeriodsQuery;
     readonly getBudgetVsActual: GetBudgetVsActualQuery;
+    readonly getTaxSummary: GetTaxSummaryQuery;
+    readonly getAccountingSettings: GetAccountingSettingsQuery;
+    readonly getAccountingStatus: GetAccountingStatusQuery;
   };
   /** Subscribers to register with the event dispatcher (`accounting.on<Event>`). */
   readonly handlers: readonly AnyEventHandler[];
@@ -122,8 +136,11 @@ export function createAccountingModule(
     useCases: {
       initializeChart: new InitializeChartUseCase(deps),
       createAccount: new CreateAccountUseCase(deps),
+      updateAccount: new UpdateAccountUseCase(deps),
+      updateAccountingPolicy: new UpdateAccountingPolicyUseCase(deps),
       postManualJournal: new PostManualJournalUseCase(deps),
       approveJournal: new ApproveJournalUseCase(deps),
+      rejectJournal: new RejectJournalUseCase(deps),
       reverseJournal: new ReverseJournalUseCase(deps),
       createRecurringJournal: new CreateRecurringJournalUseCase(deps),
       runRecurringJournals: new RunRecurringJournalsUseCase(deps),
@@ -141,6 +158,7 @@ export function createAccountingModule(
       setBudget: new SetBudgetUseCase(deps),
       addFixedAsset: new AddFixedAssetUseCase(deps),
       runDepreciation: new RunDepreciationUseCase(deps),
+      disposeFixedAsset: new DisposeFixedAssetUseCase(deps),
       exportToTally: new ExportToTallyUseCase(deps),
     },
     queries: {
@@ -171,6 +189,9 @@ export function createAccountingModule(
       getExpensesByCategory: new GetExpensesByCategoryQuery(deps),
       comparePeriods: new ComparePeriodsQuery(deps),
       getBudgetVsActual: new GetBudgetVsActualQuery(deps),
+      getTaxSummary: new GetTaxSummaryQuery(deps),
+      getAccountingSettings: new GetAccountingSettingsQuery(deps),
+      getAccountingStatus: new GetAccountingStatusQuery(deps),
     },
     handlers: [
       ...autoPostingHandlers(handlerDeps),

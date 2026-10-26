@@ -28,6 +28,9 @@ export const SetBudgetInputSchema = z.object({
 });
 export type SetBudgetInput = z.input<typeof SetBudgetInputSchema>;
 
+export const ListBudgetsInputSchema = z.object({ fiscalYearId: UuidSchema });
+export type ListBudgetsInput = z.input<typeof ListBudgetsInputSchema>;
+
 export const BudgetVsActualInputSchema = z.object({
   fiscalYearId: UuidSchema,
   branchId: UuidSchema.nullable().default(null),

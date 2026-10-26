@@ -12,11 +12,10 @@ import {
   type BankAccount,
   type BankStatementLine,
   type Reconciliation,
-  type ReconciliationRule,
   type StatementImport,
 } from '../../domain/bank';
 import { type Budget } from '../../domain/budget';
-import { type IsoDate } from '../../domain/dates';
+import { isWithin, type IsoDate } from '../../domain/dates';
 import { AccountingErrors } from '../../domain/errors';
 import { type ExchangeRate } from '../../domain/exchange-rate';
 import { type DepreciationEntry, type FixedAsset } from '../../domain/fixed-asset';
@@ -37,15 +36,22 @@ import {
 } from '../../domain/ids';
 import { Journal, type JournalProps } from '../../domain/journal';
 import {
-  fiscalYearBounds,
+  fiscalYearBoundsAround,
   monthlyPeriods,
   periodContaining,
   type AccountingPeriod,
   type FiscalYear,
+  type FiscalYearBounds,
 } from '../../domain/period';
 import { type PostJournalOptions } from '../../domain/ports';
+import { type ReconciliationRule } from '../../domain/reconciliation-rule';
 import { type RecurringJournal } from '../../domain/recurring';
 import { DEFAULT_ACCOUNTING_SETTINGS, type AccountingSettings } from '../../domain/settings';
+
+export interface PostOptions {
+  /** Fiscal-year closing entries are the one posting allowed into a locked final period. */
+  readonly allowLockedPeriod?: boolean;
+}
 
 /**
  * One shared store for all in-memory repositories, mirroring the tables. Sharing it lets the
@@ -109,29 +115,32 @@ export class InMemoryAccountingDatabase {
     );
   }
 
-  /** Finds or creates the fiscal year and monthly periods containing `date`. */
+  yearsOf(organizationId: OrganizationId): FiscalYear[] {
+    return [...this.fiscalYears.values()].filter((fy) => fy.organizationId === organizationId);
+  }
+
+  /** Finds, or creates with monthly periods, the fiscal year containing `date`. */
   ensurePeriod(
     organizationId: OrganizationId,
     date: IsoDate,
     startMonth: number,
   ): { fiscalYear: FiscalYear; period: AccountingPeriod } {
-    const existingYear = [...this.fiscalYears.values()].find(
-      (fy) => fy.organizationId === organizationId && fy.startDate <= date && fy.endDate >= date,
-    );
+    const years = this.yearsOf(organizationId);
+    const existing = years.find((fy) => isWithin(date, fy.startDate, fy.endDate));
     const fiscalYear =
-      existingYear ?? this.createFiscalYear(organizationId, fiscalYearBounds(date, startMonth));
+      existing ??
+      this.createFiscalYear(organizationId, fiscalYearBoundsAround(date, startMonth, years));
     const periods = [...this.periods.values()].filter((p) => p.fiscalYearId === fiscalYear.id);
     const period = periodContaining(periods, date);
+    // A year always has periods covering every one of its days; anything else is a corrupt store.
     if (!period) throw new Error(`fiscal year ${fiscalYear.label} has no period for ${date}`);
     return { fiscalYear, period };
   }
 
-  createFiscalYear(
-    organizationId: OrganizationId,
-    bounds: { label: string; startDate: IsoDate; endDate: IsoDate },
-  ): FiscalYear {
-    const existing = [...this.fiscalYears.values()].find(
-      (fy) => fy.organizationId === organizationId && fy.label === bounds.label,
+  /** Creates a year with its calendar-month periods; a year already covering its start is reused. */
+  createFiscalYear(organizationId: OrganizationId, bounds: FiscalYearBounds): FiscalYear {
+    const existing = this.yearsOf(organizationId).find((fy) =>
+      isWithin(bounds.startDate, fy.startDate, fy.endDate),
     );
     if (existing) return existing;
     const fiscalYear: FiscalYear = {
@@ -167,15 +176,42 @@ export class InMemoryAccountingDatabase {
    * What `acct_post_journal` does: source idempotency, account and period checks, numbering, and
    * the status flip. Returns the stored (possibly earlier) journal.
    */
-  postJournal(journal: Journal, options: PostJournalOptions): Result<Journal> {
+  postJournal(
+    journal: Journal,
+    options: PostJournalOptions,
+    postOptions: PostOptions = {},
+  ): Result<Journal> {
     const p = journal.snapshot();
     if (p.sourceType !== null && p.sourceId !== null) {
       const earlier = this.findBySource(p.organizationId, p.sourceType, p.sourceId);
-      if (earlier !== null && earlier.id !== p.id) return ok(Journal.rehydrate(earlier));
+      if (earlier !== null && earlier.id !== p.id) {
+        if (earlier.status === 'posted' || earlier.status === 'reversed')
+          return ok(Journal.rehydrate(earlier));
+        return err(CommonErrors.DuplicateRequest({ reason: 'source already has a draft' }));
+      }
     }
     const stored = this.journals.get(p.id);
     if (stored && (stored.status === 'posted' || stored.status === 'reversed'))
       return ok(Journal.rehydrate(stored));
+    const checked = this.checkPostable(p, options, postOptions);
+    if (!checked.ok) return checked;
+    const working = Journal.rehydrate(stored ?? p);
+    const moved = working.post({
+      number: this.nextJournalNumber(p.organizationId, checked.value.label),
+      periodId: options.periodId,
+      at: options.at,
+      by: options.by,
+    });
+    if (!moved.ok) return moved;
+    this.journals.set(p.id, working.snapshot());
+    return ok(working);
+  }
+
+  private checkPostable(
+    p: JournalProps,
+    options: PostJournalOptions,
+    postOptions: PostOptions,
+  ): Result<FiscalYear> {
     if (p.lines.length < 2)
       return err(AccountingErrors.JournalTooFewLines({ count: p.lines.length }));
     for (const line of p.lines) {
@@ -185,52 +221,82 @@ export class InMemoryAccountingDatabase {
       if (!account.isActive)
         return err(AccountingErrors.AccountInactive({ accountId: line.accountId }));
     }
-    if (!journal.totalDebit().equals(journal.totalCredit()))
-      return err(AccountingErrors.JournalUnbalanced({}));
+    const debit = p.lines.reduce((sum, l) => sum + l.debit.amount, 0n);
+    const credit = p.lines.reduce((sum, l) => sum + l.credit.amount, 0n);
+    if (debit !== credit)
+      return err(AccountingErrors.JournalUnbalanced({ debit: `${debit}`, credit: `${credit}` }));
     const period = this.periods.get(options.periodId);
     if (period?.organizationId !== p.organizationId)
       return err(AccountingErrors.PeriodNotFound({ periodId: options.periodId }));
-    if (period.startDate > p.journalDate || period.endDate < p.journalDate)
+    if (!isWithin(p.journalDate, period.startDate, period.endDate))
       return err(
         AccountingErrors.PeriodNotFound({ periodId: options.periodId, date: p.journalDate }),
       );
-    if (period.status === 'locked')
+    if (period.status === 'locked' && !(postOptions.allowLockedPeriod ?? false))
       return err(AccountingErrors.PeriodLocked({ periodId: period.id }));
     const fiscalYear = this.fiscalYears.get(period.fiscalYearId);
-    if (fiscalYear?.status === 'closed')
+    if (!fiscalYear)
+      return err(AccountingErrors.FiscalYearNotFound({ fiscalYearId: period.fiscalYearId }));
+    if (fiscalYear.status === 'closed')
       return err(AccountingErrors.FiscalYearClosed({ fiscalYearId: period.fiscalYearId }));
-    const working = Journal.rehydrate(stored ?? p);
-    const moved = working.post({
-      number: this.nextJournalNumber(p.organizationId, options.fiscalYearLabel),
-      periodId: period.id,
-      at: options.at,
-      by: options.by,
-    });
-    if (!moved.ok) return moved;
-    this.journals.set(p.id, working.snapshot());
-    return ok(working);
+    return ok(fiscalYear);
   }
 
+  /** Inserts or updates a draft; an update must carry the stored version plus one (the domain bump). */
   saveDraft(journal: Journal): Result<Journal> {
     const p = journal.snapshot();
     const stored = this.journals.get(p.id);
     if (stored && (stored.status === 'posted' || stored.status === 'reversed'))
       return err(AccountingErrors.JournalImmutable({ journalId: p.id }));
-    if (stored && stored.version !== p.version - 1 && stored.version !== p.version)
+    if (stored && stored.version !== p.version - 1)
       return err(
-        CommonErrors.Conflict({ record: 'journal', actual: stored.version, expected: p.version }),
+        CommonErrors.Conflict({
+          record: 'journal',
+          actual: stored.version,
+          expected: p.version - 1,
+        }),
       );
+    if (!stored && p.sourceType !== null && p.sourceId !== null) {
+      const earlier = this.findBySource(p.organizationId, p.sourceType, p.sourceId);
+      if (earlier !== null)
+        return err(CommonErrors.DuplicateRequest({ reason: 'source already used' }));
+    }
+    const lines = this.checkAccounts(p);
+    if (!lines.ok) return lines;
     this.journals.set(p.id, p);
     return ok(journal);
   }
 
-  markReversed(originalId: JournalId, reversalId: JournalId, at: Date): Result<Journal> {
-    const stored = this.journals.get(originalId);
-    if (!stored) return err(AccountingErrors.JournalNotFound({ journalId: originalId }));
-    const original = Journal.rehydrate(stored);
-    const marked = original.markReversed(reversalId, at);
-    if (!marked.ok) return marked;
-    this.journals.set(originalId, original.snapshot());
-    return ok(original);
+  private checkAccounts(p: JournalProps): Result<void> {
+    for (const line of p.lines) {
+      const account = this.accounts.get(line.accountId);
+      if (account?.organizationId !== p.organizationId)
+        return err(AccountingErrors.AccountNotFound({ accountId: line.accountId }));
+    }
+    return ok();
+  }
+
+  /** What `acct_reverse_journal` does: refuse anything but a posted journal, post the mirror, mark. */
+  reverse(
+    original: Journal,
+    reversal: Journal,
+    options: PostJournalOptions,
+  ): Result<{ original: Journal; reversal: Journal }> {
+    const stored = this.journals.get(original.id);
+    if (stored?.organizationId !== original.organizationId)
+      return err(AccountingErrors.JournalNotFound({ journalId: original.id }));
+    if (stored.status === 'reversed' || stored.reversedByJournalId !== null)
+      return err(AccountingErrors.JournalAlreadyReversed({ journalId: original.id }));
+    if (stored.status !== 'posted')
+      return err(
+        AccountingErrors.JournalImmutable({ journalId: original.id, status: stored.status }),
+      );
+    const posted = this.postJournal(reversal, options);
+    if (!posted.ok) return posted;
+    const marked = Journal.rehydrate(stored);
+    const moved = marked.markReversed(posted.value.id, options.at);
+    if (!moved.ok) return moved;
+    this.journals.set(marked.id, marked.snapshot());
+    return ok({ original: marked, reversal: posted.value });
   }
 }

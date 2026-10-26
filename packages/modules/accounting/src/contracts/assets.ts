@@ -71,3 +71,26 @@ export type RunDepreciationOutput = z.infer<typeof RunDepreciationOutputSchema>;
 
 export const FixedAssetIdInputSchema = z.object({ assetId: UuidSchema });
 export type FixedAssetIdInput = z.input<typeof FixedAssetIdInputSchema>;
+
+export const DepreciationScheduleDtoSchema = z.object({
+  asset: FixedAssetDtoSchema,
+  schedule: z.array(ScheduleEntryDtoSchema),
+});
+export type DepreciationScheduleDto = z.infer<typeof DepreciationScheduleDtoSchema>;
+
+export const DisposeFixedAssetInputSchema = z.object({
+  assetId: UuidSchema,
+  expectedVersion: z.number().int().positive().optional(),
+  disposedAt: IsoDateSchema,
+  /** Sale or scrap value; null writes the asset off. */
+  proceeds: MoneyDtoSchema.nullable().default(null),
+  /** Where the proceeds went; required when they are positive. */
+  proceedsBankAccountId: UuidSchema.nullable().default(null),
+});
+export type DisposeFixedAssetInput = z.input<typeof DisposeFixedAssetInputSchema>;
+
+export const DisposeFixedAssetOutputSchema = z.object({
+  asset: FixedAssetDtoSchema,
+  journal: JournalDtoSchema,
+});
+export type DisposeFixedAssetOutput = z.infer<typeof DisposeFixedAssetOutputSchema>;

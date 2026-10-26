@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   CommonErrors,
   err,
@@ -7,6 +6,7 @@ import {
   type Money,
   type OrganizationId,
 } from '@pravah/kernel';
+import { z } from 'zod';
 import { type Budget } from '../../domain/budget';
 import { type IsoDate } from '../../domain/dates';
 import { type ExchangeRate } from '../../domain/exchange-rate';
@@ -19,7 +19,7 @@ import {
   type PeriodId,
   type RecurringJournalId,
 } from '../../domain/ids';
-import { type Journal } from '../../domain/journal';
+import { Journal } from '../../domain/journal';
 import {
   type BudgetRepository,
   type ExchangeRateRepository,
@@ -28,7 +28,15 @@ import {
   type RecurringJournalRepository,
 } from '../../domain/ports';
 import { type RecurringJournal } from '../../domain/recurring';
-import { exactlyOne, many, one, required } from './client';
+import {
+  asClientLike,
+  exactlyOne,
+  many,
+  one,
+  required,
+  type AccountingClient,
+  type SupabaseClientLike,
+} from './client';
 import {
   BudgetRowSchema,
   DepreciationEntryRowSchema,
@@ -41,14 +49,26 @@ import {
   toExchangeRate,
   toFixedAsset,
   toFixedAssetJson,
-  toFixedAssetUpdate,
   toJournalJson,
+  toJournalProps,
   toRecurring,
   toRecurringInsert,
+  traceOf,
+  JournalRowSchema,
 } from './rows';
 
+const DepreciationResultSchema = z.object({
+  entry: DepreciationEntryRowSchema,
+  journal: JournalRowSchema,
+});
+const DisposeResultSchema = z.object({ asset: FixedAssetRowSchema, journal: JournalRowSchema });
+
 export class SupabaseBudgetRepository implements BudgetRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async find(
     organizationId: OrganizationId,
@@ -127,7 +147,11 @@ export class SupabaseBudgetRepository implements BudgetRepository {
 }
 
 export class SupabaseFixedAssetRepository implements FixedAssetRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async findById(organizationId: OrganizationId, id: FixedAssetId): AsyncResult<FixedAsset | null> {
     const row = await one(
@@ -169,29 +193,10 @@ export class SupabaseFixedAssetRepository implements FixedAssetRepository {
         p_journal:
           input.acquisitionJournal === null || input.posting === null
             ? null
-            : toJournalJson(input.acquisitionJournal, input.posting.periodId),
+            : toJournalJson(input.acquisitionJournal, traceOf(input.posting)),
       }),
       FixedAssetRowSchema,
       'acct_add_fixed_asset',
-    );
-    if (!row.ok) return row;
-    return ok(toFixedAsset(row.value));
-  }
-
-  async save(asset: FixedAsset): AsyncResult<FixedAsset> {
-    // The domain bumps the version on change; the row still holds the previous one.
-    const expected = asset.version - 1;
-    const row = await exactlyOne(
-      this.supabase
-        .from('fixed_assets')
-        .update(toFixedAssetUpdate(asset))
-        .eq('id', asset.id)
-        .eq('organization_id', asset.organizationId)
-        .eq('version', expected)
-        .select('*')
-        .maybeSingle(),
-      FixedAssetRowSchema,
-      { record: 'fixed_asset', expected },
     );
     if (!row.ok) return row;
     return ok(toFixedAsset(row.value));
@@ -214,30 +219,73 @@ export class SupabaseFixedAssetRepository implements FixedAssetRepository {
     return ok(rows.value.map(toDepreciationEntry));
   }
 
+  /** The function builds the depreciation lines from the asset and refuses more than cost - salvage. */
   async recordDepreciation(input: {
     asset: FixedAsset;
     periodId: PeriodId;
     amount: Money;
     journal: Journal;
     posting: PostJournalOptions;
-  }): AsyncResult<DepreciationEntry> {
-    const row = await required(
+  }): AsyncResult<{ entry: DepreciationEntry; journal: Journal }> {
+    const j = input.journal.snapshot();
+    const result = await required(
       this.supabase.rpc('acct_record_depreciation', {
         p_org: input.asset.organizationId,
         p_asset_id: input.asset.id,
         p_period_id: input.periodId,
-        p_journal: toJournalJson(input.journal, input.posting.periodId),
+        p_amount_minor: input.amount.amount.toString(),
+        p_journal: {
+          id: j.id,
+          journalDate: j.journalDate,
+          narration: j.narration,
+          sourceId: j.sourceId,
+          correlationId: input.posting.correlationId,
+          causationId: input.posting.causationId,
+        },
       }),
-      DepreciationEntryRowSchema,
+      DepreciationResultSchema,
       'acct_record_depreciation',
     );
-    if (!row.ok) return row;
-    return ok(toDepreciationEntry(row.value));
+    if (!result.ok) return result;
+    return ok({
+      entry: toDepreciationEntry(result.value.entry),
+      journal: Journal.rehydrate(toJournalProps(result.value.journal)),
+    });
+  }
+
+  /** Marks the asset disposed (optimistic on the version the caller loaded) and posts the journal. */
+  async dispose(input: {
+    asset: FixedAsset;
+    journal: Journal;
+    posting: PostJournalOptions;
+  }): AsyncResult<{ asset: FixedAsset; journal: Journal }> {
+    const result = await required(
+      this.supabase.rpc('acct_dispose_fixed_asset', {
+        p_org: input.asset.organizationId,
+        p_asset_id: input.asset.id,
+        p_expected_version: input.asset.version - 1,
+        p_disposed_at: input.asset.disposedAt,
+        p_disposal_value_minor:
+          input.asset.disposalValue === null ? '0' : input.asset.disposalValue.amount.toString(),
+        p_journal: toJournalJson(input.journal, traceOf(input.posting)),
+      }),
+      DisposeResultSchema,
+      'acct_dispose_fixed_asset',
+    );
+    if (!result.ok) return result;
+    return ok({
+      asset: toFixedAsset(result.value.asset),
+      journal: Journal.rehydrate(toJournalProps(result.value.journal)),
+    });
   }
 }
 
 export class SupabaseRecurringJournalRepository implements RecurringJournalRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   private mapAll(rows: Parameters<typeof toRecurring>[0][]): RecurringJournal[] {
     return rows.map(toRecurring).filter((r): r is RecurringJournal => r !== null);
@@ -329,7 +377,11 @@ export class SupabaseRecurringJournalRepository implements RecurringJournalRepos
 
 /** TODO(later-multi-currency): the `exchange_rates` table exists; conversion is not wired yet. */
 export class SupabaseExchangeRateRepository implements ExchangeRateRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async latest(base: string, quote: string, asOf: IsoDate): AsyncResult<ExchangeRate | null> {
     const row = await one(

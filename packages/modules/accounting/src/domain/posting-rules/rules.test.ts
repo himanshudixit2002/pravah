@@ -14,6 +14,7 @@ import {
   VendorBillPaid,
   VendorBillRecorded,
   VoucherRedeemed,
+  parseDomainEvent,
   type AnyDomainEvent,
   type EventEnvelope,
   type EventMeta,
@@ -57,12 +58,13 @@ const key = (k: string): Account => {
   return found;
 };
 const hdfc: Account = {
-  ...accounts[0]!,
+  ...key('cash'),
   id: ids.next<'AccountId'>(),
   code: '1110',
   name: 'HDFC',
   systemKey: null,
   isBank: true,
+  isCash: false,
 };
 const bankAccount: BankAccount = {
   id: asId<'BankAccountId'>(BANK_ACCOUNT_ID),
@@ -94,7 +96,10 @@ type Input<D extends AnyDefinition> = Parameters<D['create']>[0];
 
 function event<D extends AnyDefinition>(definition: D, payload: Input<D>): AnyDomainEvent {
   const meta: EventMeta = { id: ids.next(), occurredAt: new Date(AT), organizationId: ORG };
-  return definition.create(payload, meta) as unknown as AnyDomainEvent;
+  // Parsing the envelope narrows it to the catalog union the registry consumes.
+  const parsed = parseDomainEvent(definition.create(payload, meta));
+  if (!parsed.ok) throw new Error(parsed.error.toString());
+  return parsed.value;
 }
 
 type Line = [code: string, debit: number, credit: number];
@@ -225,14 +230,16 @@ describe('sales posting rules', () => {
       ['1110', 500, 0],
       ['1200', 0, 500],
     ]);
-    expect(
-      lines(
-        build(event(InvoicePaymentRecorded, { ...base, method: 'card', bankAccountId: uuid(77) })),
-      ),
-    ).toEqual([
+    expect(lines(build(event(InvoicePaymentRecorded, { ...base, method: 'card' })))).toEqual([
       ['1100', 500, 0],
       ['1200', 0, 500],
     ]);
+    // An id that names no bank account fails loudly instead of guessing where the money went.
+    const unknown = registry.build(
+      event(InvoicePaymentRecorded, { ...base, method: 'card', bankAccountId: uuid(77) }),
+      context,
+    );
+    expect(!unknown.ok && unknown.error.code).toBe('ACCT_BANK_ACCOUNT_NOT_FOUND');
     expect(build(event(InvoicePaymentRecorded, { ...base, method: 'credit' }))).toBeNull();
     const draft = build(event(InvoicePaymentRecorded, { ...base, method: 'upi' }));
     expect(draft).toMatchObject({ sourceType: 'invoice_payment', sourceId: uuid(2) });

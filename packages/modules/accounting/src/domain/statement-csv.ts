@@ -119,18 +119,47 @@ function normaliseHeader(cell: string): string {
   return cell.toLowerCase().replace(/[^a-z]/g, '');
 }
 
-function locateColumns(header: readonly string[]): Result<RawColumns> {
+/**
+ * Explicit header names chosen in the import wizard's column mapping. Each overrides the alias
+ * lookup for its column; a named header that is not in the file is an error, not a silent miss.
+ */
+export interface StatementColumnMapping {
+  readonly date?: string | undefined;
+  readonly narration?: string | undefined;
+  readonly debit?: string | undefined;
+  readonly credit?: string | undefined;
+  readonly balance?: string | undefined;
+  readonly amount?: string | undefined;
+}
+
+const COLUMN_KEYS = ['date', 'narration', 'debit', 'credit', 'balance', 'amount'] as const;
+
+function locateColumns(
+  header: readonly string[],
+  mapping: StatementColumnMapping = {},
+): Result<RawColumns> {
   const normalised = header.map(normaliseHeader);
-  const find = (key: keyof RawColumns): number =>
-    normalised.findIndex((cell) => COLUMN_ALIASES[key].includes(cell));
   const columns: RawColumns = {
-    date: find('date'),
-    narration: find('narration'),
-    debit: find('debit'),
-    credit: find('credit'),
-    balance: find('balance'),
-    amount: find('amount'),
+    date: -1,
+    narration: -1,
+    debit: -1,
+    credit: -1,
+    balance: -1,
+    amount: -1,
   };
+  for (const key of COLUMN_KEYS) {
+    const named = mapping[key];
+    if (named !== undefined) {
+      const index = normalised.indexOf(normaliseHeader(named));
+      if (index < 0)
+        return err(
+          AccountingErrors.StatementParseFailed({ reason: 'mapped column missing', column: named }),
+        );
+      columns[key] = index;
+    } else {
+      columns[key] = normalised.findIndex((cell) => COLUMN_ALIASES[key].includes(cell));
+    }
+  }
   if (columns.date < 0 || columns.narration < 0) {
     return err(
       AccountingErrors.StatementParseFailed({ reason: 'date and narration columns required' }),
@@ -146,11 +175,14 @@ function locateColumns(header: readonly string[]): Result<RawColumns> {
 
 /**
  * Parses a bank CSV export with columns date, narration, debit, credit, balance (or a signed amount
- * column) into statement rows. Empty lines are skipped; a bad row fails the whole file with its line number.
+ * column) into statement rows. Empty lines and rows that move no money (opening or closing balance
+ * rows) are skipped; a row with both a withdrawal and a deposit, or any unreadable cell, fails the
+ * whole file with its line number so nothing half-imports.
  */
 export function parseStatementCsv(
   text: string,
   currency = 'INR',
+  mapping: StatementColumnMapping = {},
 ): Result<readonly ParsedStatementRow[]> {
   const lines = text
     .replace(/^\uFEFF/, '')
@@ -159,42 +191,43 @@ export function parseStatementCsv(
   const headerLine = lines[0];
   if (headerLine === undefined)
     return err(AccountingErrors.StatementParseFailed({ reason: 'empty file' }));
-  const located = locateColumns(splitCsvLine(headerLine));
+  const located = locateColumns(splitCsvLine(headerLine), mapping);
   if (!located.ok) return located;
   const columns = located.value;
   const rows: ParsedStatementRow[] = [];
   for (const [index, line] of lines.slice(1).entries()) {
-    const cells = splitCsvLine(line);
     const lineNo = index + 2;
-    const cell = (column: number): string => (column < 0 ? '' : (cells[column] ?? ''));
-    const txnDate = parseStatementDate(cell(columns.date));
-    if (txnDate === null)
-      return err(AccountingErrors.StatementParseFailed({ lineNo, field: 'date' }));
-    let debit = parseStatementAmount(cell(columns.debit), currency);
-    let credit = parseStatementAmount(cell(columns.credit), currency);
-    if (columns.debit < 0 && columns.credit < 0) {
-      const amount = parseStatementAmount(cell(columns.amount), currency);
-      if (amount === null)
-        return err(AccountingErrors.StatementParseFailed({ lineNo, field: 'amount' }));
-      debit = amount.isNegative() ? amount.abs() : Money.zero(currency);
-      credit = amount.isPositive() ? amount : Money.zero(currency);
-    }
-    if (debit === null || credit === null)
-      return err(AccountingErrors.StatementParseFailed({ lineNo, field: 'amount' }));
-    const balanceCell = cell(columns.balance);
-    const balance =
-      columns.balance < 0 || balanceCell === ''
-        ? null
-        : parseStatementAmount(balanceCell, currency);
-    if (columns.balance >= 0 && balanceCell !== '' && balance === null)
-      return err(AccountingErrors.StatementParseFailed({ lineNo, field: 'balance' }));
-    rows.push({
-      txnDate,
-      narration: cell(columns.narration),
-      debit: debit.isNegative() ? debit.abs() : debit,
-      credit: credit.isNegative() ? credit.abs() : credit,
-      balance,
-    });
+    const row = parseRow(splitCsvLine(line), columns, currency);
+    if (row === 'skip') continue;
+    if (typeof row === 'string')
+      return err(AccountingErrors.StatementParseFailed({ lineNo, field: row }));
+    rows.push(row);
   }
   return ok(rows);
+}
+
+type RowOutcome = ParsedStatementRow | 'skip' | 'date' | 'amount' | 'balance' | 'sides';
+
+function parseRow(cells: readonly string[], columns: RawColumns, currency: string): RowOutcome {
+  const cell = (column: number): string => (column < 0 ? '' : (cells[column] ?? ''));
+  const txnDate = parseStatementDate(cell(columns.date));
+  if (txnDate === null) return 'date';
+  let debit = parseStatementAmount(cell(columns.debit), currency);
+  let credit = parseStatementAmount(cell(columns.credit), currency);
+  if (columns.debit < 0 && columns.credit < 0) {
+    const amount = parseStatementAmount(cell(columns.amount), currency);
+    if (amount === null) return 'amount';
+    debit = amount.isNegative() ? amount.abs() : Money.zero(currency);
+    credit = amount.isPositive() ? amount : Money.zero(currency);
+  }
+  if (debit === null || credit === null) return 'amount';
+  const balanceCell = cell(columns.balance);
+  const balance =
+    columns.balance < 0 || balanceCell === '' ? null : parseStatementAmount(balanceCell, currency);
+  if (columns.balance >= 0 && balanceCell !== '' && balance === null) return 'balance';
+  const out = debit.abs();
+  const into = credit.abs();
+  if (out.isZero() && into.isZero()) return 'skip';
+  if (out.isPositive() && into.isPositive()) return 'sides';
+  return { txnDate, narration: cell(columns.narration), debit: out, credit: into, balance };
 }

@@ -1,10 +1,6 @@
 import { ok, type ActorContext, type AsyncResult, type BranchId } from '@pravah/kernel';
 import { type AccountId } from '../../domain/ids';
-import {
-  PAYMENT_SOURCE_TYPES,
-  PURCHASING_SOURCE_TYPES,
-  SALES_SOURCE_TYPES,
-} from '../../domain/posting-rules';
+import { PURCHASING_SOURCE_TYPES, SALES_SOURCE_TYPES } from '../../domain/posting-rules';
 import { buildRegister } from '../../domain/reports';
 import {
   ReportRangeInputSchema,
@@ -43,7 +39,7 @@ async function register(
   const r = range(parsed.value);
   const sourceTypes =
     kind === 'sales'
-      ? [SALES_SOURCE_TYPES.invoice, SALES_SOURCE_TYPES.creditNote, PAYMENT_SOURCE_TYPES.refund]
+      ? [SALES_SOURCE_TYPES.invoice, SALES_SOURCE_TYPES.creditNote]
       : [PURCHASING_SOURCE_TYPES.bill];
   const entries = await deps.reports.ledgerEntries(c.value.organizationId, {
     from: r.from,
@@ -85,8 +81,9 @@ function taxAccounts(c: ReportContext): ReadonlySet<AccountId> {
 }
 
 /**
- * GST register (`accounting.full`): invoices, credit notes and refunds of the period with taxable
- * value, tax and total per document, each linking to its journal and source document.
+ * GST register (`accounting.full`): invoices and credit notes of the period with taxable value, tax
+ * and total per document, each linking to its journal and source document. Voided invoices are
+ * listed with `isReversed` and left out of the totals.
  */
 export class GetSalesRegisterQuery {
   constructor(private readonly deps: Deps) {}

@@ -150,7 +150,7 @@ export class MatchStatementLineUseCase {
       id: journalId,
       organizationId: orgId,
       journalDate: line.txnDate,
-      narration: p.narration ?? line.narration,
+      narration: (p.narration ?? (line.narration.trim() || 'Bank statement line')).slice(0, 500),
       lines:
         lineDirection(line) === 'debit'
           ? [debit(category.id, amount, party), credit(bank.accountId, amount)]
@@ -201,7 +201,7 @@ export class MatchStatementLineUseCase {
     const settings = await this.deps.settings.get(orgId);
     if (!settings.ok) return settings;
     const date = toIsoDate(ctx.clock.now(), settings.value.timeZone);
-    const reversal = journal.reversal({
+    const reversal = journal.reverse({
       id: this.deps.ids.next<'JournalId'>(),
       journalDate: date,
       reason: 'statement line unmatched',

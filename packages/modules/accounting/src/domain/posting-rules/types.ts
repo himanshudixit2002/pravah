@@ -1,8 +1,9 @@
 import { type AnyDomainEvent, type EventName, type EventOf } from '@pravah/events';
-import { Money, type BranchId, type Result } from '@pravah/kernel';
+import { Money, err, ok, type BranchId, type Result } from '@pravah/kernel';
 import { type AccountMapping } from '../account-mapping';
 import { type BankAccount } from '../bank';
 import { toIsoDate, type IsoDate } from '../dates';
+import { AccountingErrors } from '../errors';
 import { type AccountId, type BankAccountId } from '../ids';
 import { type JournalLineInput } from '../journal-line';
 import { type AccountingSettings } from '../settings';
@@ -44,15 +45,17 @@ export function dateOf(iso: string, settings: AccountingSettings): IsoDate {
   return toIsoDate(new Date(iso), settings.timeZone);
 }
 
-/** Resolves a bank account id from an event to its ledger account; `null` falls back to the default bank. */
+/**
+ * Resolves a bank account id from an event to its ledger account; `null` falls back to the default
+ * bank (or cash) account. An id that names no bank account of the organisation is an error: posting
+ * the money to a guessed account would misstate cash, so the handler fails and the event is retried.
+ */
 export function bankLedgerAccount(
   context: PostingContext,
   bankAccountId: string | null,
   fallback: 'bank' | 'cash' = 'bank',
 ): Result<AccountId> {
-  if (bankAccountId !== null) {
-    const bank = context.bankAccounts.find((b) => b.id === (bankAccountId as BankAccountId));
-    if (bank) return { ok: true, value: bank.accountId };
-  }
-  return context.mapping.require(fallback);
+  if (bankAccountId === null) return context.mapping.require(fallback);
+  const bank = context.bankAccounts.find((b) => b.id === (bankAccountId as BankAccountId));
+  return bank ? ok(bank.accountId) : err(AccountingErrors.BankAccountNotFound({ bankAccountId }));
 }

@@ -122,21 +122,36 @@ describe('fiscal year close', () => {
     expect(closed.ok && closed.value.nextFiscalYear.label).toBe('2029-30');
   });
 
-  it('an unclosed earlier year is swept into the next close', async () => {
+  it('closes years in order, so each result reaches retained earnings once', async () => {
     const ensured = unwrapOrThrow(
       await kit.module.queries.ensurePeriod.execute({ date: '2027-06-01' }, kit.ownerContext()),
     );
-    const closed = await kit.module.useCases.closeFiscalYear.execute(
+    const early = await kit.module.useCases.closeFiscalYear.execute(
       { fiscalYearId: ensured.fiscalYear.id },
       kit.ownerContext(),
     );
-    expect(closed.ok && closed.value.closingJournal?.journalDate).toBe('2028-03-31');
-    const retained = closed.ok
-      ? closed.value.closingJournal?.lines.find(
+    expect(!early.ok && early.error.code).toBe('ACCT_PREVIOUS_YEAR_OPEN');
+    const first = unwrapOrThrow(
+      await kit.module.queries.ensurePeriod.execute({ date: '2026-06-01' }, kit.ownerContext()),
+    );
+    const closedFirst = await kit.module.useCases.closeFiscalYear.execute(
+      { fiscalYearId: first.fiscalYear.id },
+      kit.ownerContext(),
+    );
+    expect(closedFirst.ok && closedFirst.value.closingJournal?.journalDate).toBe('2027-03-31');
+    const retained = closedFirst.ok
+      ? closedFirst.value.closingJournal?.lines.find(
           (l) => l.accountId === kit.account('retained_earnings').id,
         )
       : null;
     expect(retained?.credit).toEqual(inr(18_000));
+    const closedSecond = await kit.module.useCases.closeFiscalYear.execute(
+      { fiscalYearId: ensured.fiscalYear.id },
+      kit.ownerContext(),
+    );
+    // Nothing happened in 2027-28, so its close posts no journal and moves nothing twice.
+    expect(closedSecond.ok && closedSecond.value.closingJournal).toBeNull();
+    expect(closedSecond.ok && closedSecond.value.fiscalYear.status).toBe('closed');
   });
 });
 

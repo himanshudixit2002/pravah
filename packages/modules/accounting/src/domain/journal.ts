@@ -210,10 +210,11 @@ export class Journal {
   }
 
   /**
-   * Builds the mirror journal that cancels this one. Only posted journals reverse, and only once; the
-   * original is marked `reversed` through `markReversed` when the mirror posts.
+   * Builds the mirror journal that cancels this one (`reverse()` in the brief). Only posted journals
+   * reverse, and only once; the original is marked `reversed` through `markReversed` when the
+   * mirror posts.
    */
-  reversal(input: {
+  reverse(input: {
     readonly id: JournalId;
     readonly journalDate: IsoDate;
     readonly reason: string;

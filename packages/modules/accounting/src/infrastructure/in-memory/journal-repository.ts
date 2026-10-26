@@ -14,6 +14,7 @@ import {
   type JournalFilter,
   type JournalRepository,
   type PostJournalOptions,
+  type ReverseJournalCommand,
 } from '../../domain/ports';
 import { type InMemoryAccountingDatabase } from './database';
 
@@ -72,15 +73,7 @@ export class InMemoryJournalRepository implements JournalRepository {
     return Promise.resolve(this.db.postJournal(journal, options));
   }
 
-  reverse(
-    original: Journal,
-    reversal: Journal,
-    options: PostJournalOptions,
-  ): AsyncResult<{ original: Journal; reversal: Journal }> {
-    const posted = this.db.postJournal(reversal, options);
-    if (!posted.ok) return Promise.resolve(posted);
-    const marked = this.db.markReversed(original.id, posted.value.id, options.at);
-    if (!marked.ok) return Promise.resolve(marked);
-    return Promise.resolve(ok({ original: marked.value, reversal: posted.value }));
+  reverse(command: ReverseJournalCommand): AsyncResult<{ original: Journal; reversal: Journal }> {
+    return Promise.resolve(this.db.reverse(command.original, command.reversal, command.posting));
   }
 }

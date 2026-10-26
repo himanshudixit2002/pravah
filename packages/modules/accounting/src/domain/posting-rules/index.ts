@@ -31,13 +31,14 @@ export function defaultPostingRules(): PostingRuleRegistry {
     .register('PointsExpired', pointsExpiredRule);
 }
 
-export { PostingRuleRegistry } from './registry';
+export { PostingRuleRegistry, isEventNamed } from './registry';
 export * from './types';
 export {
   SALES_SOURCE_TYPES,
   invoiceIssuedRule,
   invoicePaymentRecordedRule,
   creditNoteIssuedRule,
+  netSalesOf,
   taxLines,
 } from './sales';
 export { PAYMENT_SOURCE_TYPES, paymentCapturedRule, paymentRefundedRule } from './payments';

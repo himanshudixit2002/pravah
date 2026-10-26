@@ -18,10 +18,9 @@ import {
   type PeriodId,
   type RecurringJournalId,
 } from '../../domain/ids';
-import { type JournalLineInput } from '../../domain/journal-line';
 import { TAX_TYPES } from '../../domain/account-mapping';
-import { PARTY_TYPES } from '../../domain/journal-line';
-import { parseSchedule, type RecurringJournal } from '../../domain/recurring';
+import { PARTY_TYPES, type JournalLineInput } from '../../domain/journal-line';
+import { formatSchedule, parseSchedule, type RecurringJournal } from '../../domain/recurring';
 import { DateOnly, Minor, NullableMinor, TimestampSchema, Uuid } from './rows-ledger';
 
 export const BudgetRowSchema = z.object({
@@ -133,15 +132,6 @@ export function toFixedAssetJson(a: FixedAsset) {
     method: a.method,
     lifeYears: a.lifeYears,
     rateBp: a.rateBasisPoints === null ? null : Number(a.rateBasisPoints),
-  };
-}
-
-export function toFixedAssetUpdate(a: FixedAsset) {
-  return {
-    name: a.name,
-    status: a.status,
-    disposed_at: a.disposedAt,
-    disposal_value_minor: a.disposalValue === null ? null : a.disposalValue.amount.toString(),
   };
 }
 
@@ -268,7 +258,7 @@ export function toRecurringInsert(r: RecurringJournal) {
         narration: l.narration ?? null,
       })),
     },
-    schedule: `FREQ=${r.schedule.frequency};INTERVAL=${r.schedule.interval}${r.schedule.byMonthDay === null ? '' : `;BYMONTHDAY=${r.schedule.byMonthDay}`}`,
+    schedule: formatSchedule(r.schedule),
     start_date: r.startDate,
     next_run_at: r.nextRunAt,
     last_run_at: r.lastRunAt,

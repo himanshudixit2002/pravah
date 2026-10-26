@@ -45,8 +45,24 @@ export const CreateAccountInputSchema = z.object({
   isBank: z.boolean().default(false),
   isCash: z.boolean().default(false),
   currency: CurrencySchema.default('INR'),
+  /** Maps a purchasing expense category to this account: `expense_<category key>`. */
+  systemKey: z
+    .string()
+    .regex(/^expense_[a-z0-9][a-z0-9_]{0,55}$/)
+    .nullable()
+    .default(null),
 });
 export type CreateAccountInput = z.input<typeof CreateAccountInputSchema>;
+
+export const UpdateAccountInputSchema = z.object({
+  accountId: UuidSchema,
+  expectedVersion: z.number().int().positive(),
+  name: z.string().min(2).max(120).optional(),
+  groupKey: z.string().min(2).max(64).optional(),
+  parentId: UuidSchema.nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export type UpdateAccountInput = z.input<typeof UpdateAccountInputSchema>;
 
 export const ListAccountsInputSchema = z.object({
   includeInactive: z.boolean().default(false),

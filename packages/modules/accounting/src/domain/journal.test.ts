@@ -214,7 +214,7 @@ describe('Journal aggregate', () => {
         sourceId: 'inv-1',
       },
     );
-    const notPosted = j.reversal({
+    const notPosted = j.reverse({
       id: ids.next<'JournalId'>(),
       journalDate: isoDate('2026-04-11'),
       reason: 'r',
@@ -224,7 +224,7 @@ describe('Journal aggregate', () => {
     expect(!notPosted.ok && notPosted.error.code).toBe('ACCT_JOURNAL_IMMUTABLE');
     j.post({ number: 'JV/2026-27/0007', periodId: ids.next<'PeriodId'>(), at: NOW, by: null });
     const reversalId = ids.next<'JournalId'>();
-    const reversal = j.reversal({
+    const reversal = j.reverse({
       id: reversalId,
       journalDate: isoDate('2026-04-11'),
       reason: 'voided',
@@ -248,7 +248,7 @@ describe('Journal aggregate', () => {
     expect(j.markReversed(reversalId, NOW).ok).toBe(true);
     expect(j.status).toBe('reversed');
     expect(j.snapshot().reversedByJournalId).toBe(reversalId);
-    const again = j.reversal({
+    const again = j.reverse({
       id: ids.next<'JournalId'>(),
       journalDate: isoDate('2026-04-12'),
       reason: 'x',

@@ -1,9 +1,9 @@
 import {
   CommonErrors,
+  Money,
   err,
   ok,
   type AsyncResult,
-  type Money,
   type OrganizationId,
 } from '@pravah/kernel';
 import { type Budget } from '../../domain/budget';
@@ -112,25 +112,6 @@ export class InMemoryFixedAssetRepository implements FixedAssetRepository {
     return Promise.resolve(ok(input.asset));
   }
 
-  save(asset: FixedAsset): AsyncResult<FixedAsset> {
-    const stored = this.db.fixedAssets.get(asset.id);
-    if (!stored)
-      return Promise.resolve(err(AccountingErrors.FixedAssetNotFound({ assetId: asset.id })));
-    if (stored.version !== asset.version - 1 && stored.version !== asset.version)
-      return Promise.resolve(
-        err(
-          CommonErrors.Conflict({
-            record: 'fixed_asset',
-            actual: stored.version,
-            expected: asset.version,
-          }),
-        ),
-      );
-    const saved = { ...asset, version: stored.version + 1 };
-    this.db.fixedAssets.set(saved.id, saved);
-    return Promise.resolve(ok(saved));
-  }
-
   listDepreciationEntries(
     organizationId: OrganizationId,
     assetId: FixedAssetId,
@@ -144,22 +125,36 @@ export class InMemoryFixedAssetRepository implements FixedAssetRepository {
     );
   }
 
+  /** Same checks as `acct_record_depreciation`: active asset, one entry per period, cap at cost - salvage. */
   recordDepreciation(input: {
     asset: FixedAsset;
     periodId: PeriodId;
     amount: Money;
     journal: Journal;
     posting: PostJournalOptions;
-  }): AsyncResult<DepreciationEntry> {
-    const existing = [...this.db.depreciationEntries.values()].find(
-      (e) => e.assetId === input.asset.id && e.periodId === input.periodId,
-    );
-    if (existing)
+  }): AsyncResult<{ entry: DepreciationEntry; journal: Journal }> {
+    const asset = this.db.fixedAssets.get(input.asset.id);
+    if (asset?.organizationId !== input.asset.organizationId)
+      return Promise.resolve(err(AccountingErrors.FixedAssetNotFound({ assetId: input.asset.id })));
+    if (asset.status !== 'active')
+      return Promise.resolve(err(AccountingErrors.FixedAssetDisposed({ assetId: asset.id })));
+    const entries = [...this.db.depreciationEntries.values()].filter((e) => e.assetId === asset.id);
+    if (entries.some((e) => e.periodId === input.periodId))
       return Promise.resolve(
         err(
-          AccountingErrors.DepreciationAlreadyRun({
-            assetId: input.asset.id,
-            periodId: input.periodId,
+          AccountingErrors.DepreciationAlreadyRun({ assetId: asset.id, periodId: input.periodId }),
+        ),
+      );
+    const recorded = entries.reduce((sum, e) => sum.add(e.amount), Money.zero(asset.cost.currency));
+    if (
+      !input.amount.isPositive() ||
+      recorded.add(input.amount).greaterThan(asset.cost.subtract(asset.salvage))
+    )
+      return Promise.resolve(
+        err(
+          AccountingErrors.FixedAssetInvalid({
+            field: 'amount',
+            reason: 'beyond cost less salvage',
           }),
         ),
       );
@@ -168,8 +163,8 @@ export class InMemoryFixedAssetRepository implements FixedAssetRepository {
     const period = this.db.periods.get(input.periodId);
     const entry: DepreciationEntry = {
       id: this.db.ids.next<'DepreciationEntryId'>(),
-      organizationId: input.asset.organizationId,
-      assetId: input.asset.id,
+      organizationId: asset.organizationId,
+      assetId: asset.id,
       periodId: input.periodId,
       periodStart: period?.startDate ?? input.journal.journalDate,
       amount: input.amount,
@@ -177,7 +172,34 @@ export class InMemoryFixedAssetRepository implements FixedAssetRepository {
       createdAt: this.db.clock.now(),
     };
     this.db.depreciationEntries.set(entry.id, entry);
-    return Promise.resolve(ok(entry));
+    return Promise.resolve(ok({ entry, journal: posted.value }));
+  }
+
+  /** Same checks as `acct_dispose_fixed_asset`: the stored version is the one the caller saw. */
+  dispose(input: {
+    asset: FixedAsset;
+    journal: Journal;
+    posting: PostJournalOptions;
+  }): AsyncResult<{ asset: FixedAsset; journal: Journal }> {
+    const stored = this.db.fixedAssets.get(input.asset.id);
+    if (stored?.organizationId !== input.asset.organizationId)
+      return Promise.resolve(err(AccountingErrors.FixedAssetNotFound({ assetId: input.asset.id })));
+    if (stored.status === 'disposed')
+      return Promise.resolve(err(AccountingErrors.FixedAssetDisposed({ assetId: stored.id })));
+    if (stored.version !== input.asset.version - 1)
+      return Promise.resolve(
+        err(
+          CommonErrors.Conflict({
+            record: 'fixed_asset',
+            actual: stored.version,
+            expected: input.asset.version - 1,
+          }),
+        ),
+      );
+    const posted = this.db.postJournal(input.journal, input.posting);
+    if (!posted.ok) return Promise.resolve(posted);
+    this.db.fixedAssets.set(input.asset.id, input.asset);
+    return Promise.resolve(ok({ asset: input.asset, journal: posted.value }));
   }
 }
 

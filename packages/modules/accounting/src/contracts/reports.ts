@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AGING_BUCKETS } from '../domain/reports/aging';
+import { TAX_DIRECTIONS } from '../domain/reports/tax-summary';
 import {
   AccountTypeSchema,
   BasisPointsSchema,
@@ -186,6 +187,8 @@ export const RegisterDtoSchema = z.object({
       sourceId: z.string().nullable(),
       partyId: z.string().nullable(),
       narration: z.string(),
+      /** A voided document stays listed for the audit trail but counts in no total. */
+      isReversed: z.boolean(),
       taxable: MoneyDtoSchema,
       tax: MoneyDtoSchema,
       total: MoneyDtoSchema,
@@ -196,6 +199,23 @@ export const RegisterDtoSchema = z.object({
   total: MoneyDtoSchema,
 });
 export type RegisterDto = z.infer<typeof RegisterDtoSchema>;
+
+export const TaxSummaryDtoSchema = z.object({
+  from: IsoDateSchema,
+  to: IsoDateSchema,
+  rows: z.array(
+    z.object({
+      direction: z.enum(TAX_DIRECTIONS),
+      taxType: TaxTypeSchema.nullable(),
+      rateBasisPoints: BasisPointsSchema.nullable(),
+      amount: MoneyDtoSchema,
+    }),
+  ),
+  output: MoneyDtoSchema,
+  input: MoneyDtoSchema,
+  netPayable: MoneyDtoSchema,
+});
+export type TaxSummaryDto = z.infer<typeof TaxSummaryDtoSchema>;
 
 export const AgingInputSchema = z.object({
   partyType: PartyTypeSchema,
@@ -301,3 +321,25 @@ export const PeriodComparisonDtoSchema = z.object({
   }),
 });
 export type PeriodComparisonDto = z.infer<typeof PeriodComparisonDtoSchema>;
+
+/** The flags the accountant workspace shows per client. */
+export const AccountingStatusDtoSchema = z.object({
+  asOf: IsoDateSchema,
+  pendingApprovals: z.number().int(),
+  draftJournals: z.number().int(),
+  unlockedPastPeriods: z.number().int(),
+  oldestUnlockedPeriodStart: IsoDateSchema.nullable(),
+  bankAccounts: z.array(
+    z.object({
+      bankAccountId: UuidSchema,
+      name: z.string(),
+      unmatchedLines: z.number().int(),
+      lastReconciledDate: IsoDateSchema.nullable(),
+      lastReconciliationBalanced: z.boolean().nullable(),
+    }),
+  ),
+});
+export type AccountingStatusDto = z.infer<typeof AccountingStatusDtoSchema>;
+
+export const AccountingStatusInputSchema = z.object({ asOf: IsoDateSchema.optional() });
+export type AccountingStatusInput = z.input<typeof AccountingStatusInputSchema>;

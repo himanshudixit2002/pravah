@@ -1,11 +1,10 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
 import { z } from 'zod';
 import {
   type BankAccount,
   type BankStatementLine,
   type Reconciliation,
-  type ReconciliationRule,
+  type StatementCategory,
   type StatementImport,
 } from '../../domain/bank';
 import { type AccountId, type BankAccountId, type StatementLineId } from '../../domain/ids';
@@ -17,7 +16,16 @@ import {
   type StatementLineFilter,
   type StatementRepository,
 } from '../../domain/ports';
-import { exactlyOne, many, one, required } from './client';
+import { type ReconciliationRule } from '../../domain/reconciliation-rule';
+import {
+  asClientLike,
+  exactlyOne,
+  many,
+  one,
+  required,
+  type AccountingClient,
+  type SupabaseClientLike,
+} from './client';
 import {
   BankAccountRowSchema,
   JournalRowSchema,
@@ -28,10 +36,8 @@ import {
   toAccountInsert,
   toBankAccount,
   toBankAccountJson,
-  toJournalJson,
   toJournalProps,
   toReconciliation,
-  toReconciliationInsert,
   toRule,
   toRuleInsert,
   toStatementImport,
@@ -48,8 +54,13 @@ const MatchResultSchema = z.object({
   journal: JournalRowSchema.nullable(),
 });
 
+/** Bank accounts are created by `acct_create_bank_account` (ledger account + opening balance). */
 export class SupabaseBankAccountRepository implements BankAccountRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async findById(
     organizationId: OrganizationId,
@@ -101,7 +112,9 @@ export class SupabaseBankAccountRepository implements BankAccountRepository {
     return ok(rows.value.map(toBankAccount));
   }
 
+  /** The function builds the opening-balance journal itself; the draft contributes id and date. */
   async create(input: Parameters<BankAccountRepository['create']>[0]): AsyncResult<BankAccount> {
+    const opening = input.openingJournal?.snapshot() ?? null;
     const row = await required(
       this.supabase.rpc('acct_create_bank_account', {
         p_org: input.bankAccount.organizationId,
@@ -109,9 +122,14 @@ export class SupabaseBankAccountRepository implements BankAccountRepository {
         p_ledger_account:
           input.ledgerAccount === null ? null : toAccountInsert(input.ledgerAccount),
         p_journal:
-          input.openingJournal === null || input.posting === null
+          opening === null
             ? null
-            : toJournalJson(input.openingJournal, input.posting.periodId),
+            : {
+                id: opening.id,
+                journalDate: opening.journalDate,
+                narration: opening.narration,
+                correlationId: input.posting?.correlationId ?? null,
+              },
       }),
       BankAccountRowSchema,
       'acct_create_bank_account',
@@ -121,9 +139,15 @@ export class SupabaseBankAccountRepository implements BankAccountRepository {
   }
 }
 
+/** Statement lines, rules and reconciliations; every multi-row or ledger write is a SQL function. */
 export class SupabaseStatementRepository implements StatementRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
 
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
+
+  /** The function recomputes every fingerprint and skips rows already imported. */
   async import(
     input: StatementImportInput,
   ): AsyncResult<{ import: StatementImport; lines: readonly BankStatementLine[] }> {
@@ -131,9 +155,9 @@ export class SupabaseStatementRepository implements StatementRepository {
       this.supabase.rpc('acct_import_statement', {
         p_org: input.organizationId,
         p_bank_account: input.bankAccountId,
+        p_rows: toStatementRowsJson(input.rows),
         p_import_id: input.importId,
         p_file_id: input.fileId,
-        p_rows: toStatementRowsJson(input.rows),
       }),
       ImportResultSchema,
       'acct_import_statement',
@@ -180,14 +204,19 @@ export class SupabaseStatementRepository implements StatementRepository {
     return ok(rows.value.map(toStatementLine));
   }
 
+  /** A suggestion only: the `bank_statement_lines_guard` trigger lets members change nothing else. */
   async setCategory(
     line: BankStatementLine,
-    categoryAccountId: AccountId | null,
+    category: StatementCategory,
   ): AsyncResult<BankStatementLine> {
     const row = await exactlyOne(
       this.supabase
         .from('bank_statement_lines')
-        .update({ category_account_id: categoryAccountId })
+        .update({
+          category_account_id: category.accountId,
+          party_type: category.partyType,
+          party_id: category.partyId,
+        })
         .eq('id', line.id)
         .eq('organization_id', line.organizationId)
         .select('*')
@@ -199,20 +228,38 @@ export class SupabaseStatementRepository implements StatementRepository {
     return ok(toStatementLine(row.value));
   }
 
+  /**
+   * One transaction in `acct_match_statement_line`. For `categorize` and `unmatch` the database
+   * builds the journal lines itself (category against the bank account, or the mirror of the
+   * categorisation); the prepared journal contributes its id, date and narration.
+   */
   async match(
     input: MatchStatementLineCommand,
   ): AsyncResult<{ line: BankStatementLine; journal: Journal | null }> {
+    const journal = input.journal?.snapshot() ?? null;
     const result = await required(
       this.supabase.rpc('acct_match_statement_line', {
         p_line_id: input.line.id,
         p_action: input.action,
         p_journal_id: input.journalId,
         p_payment_id: input.paymentId,
-        p_category_account_id: input.categoryAccountId,
-        p_journal:
-          input.journal === null || input.posting === null
+        p_category:
+          input.category === null
             ? null
-            : toJournalJson(input.journal, input.posting.periodId),
+            : {
+                accountId: input.category.accountId,
+                partyType: input.category.partyType,
+                partyId: input.category.partyId,
+              },
+        p_journal:
+          journal === null
+            ? null
+            : {
+                id: journal.id,
+                journalDate: journal.journalDate,
+                narration: journal.narration,
+                correlationId: input.posting?.correlationId ?? null,
+              },
       }),
       MatchResultSchema,
       'acct_match_statement_line',
@@ -234,7 +281,8 @@ export class SupabaseStatementRepository implements StatementRepository {
         .select('*')
         .eq('organization_id', organizationId)
         .order('priority')
-        .order('created_at'),
+        .order('created_at')
+        .order('id'),
       RuleRowSchema,
     );
     if (!rows.ok) return rows;
@@ -252,18 +300,18 @@ export class SupabaseStatementRepository implements StatementRepository {
       RuleRowSchema,
     );
     if (!existing.ok) return existing;
-    const insert = toRuleInsert(rule);
+    const values = toRuleInsert(rule);
     const row =
       existing.value === null
         ? await required(
-            this.supabase.from('reconciliation_rules').insert(insert).select('*').single(),
+            this.supabase.from('reconciliation_rules').insert(values).select('*').single(),
             RuleRowSchema,
             'reconciliation_rules insert',
           )
         : await exactlyOne(
             this.supabase
               .from('reconciliation_rules')
-              .update(insert)
+              .update(values)
               .eq('id', rule.id)
               .eq('organization_id', rule.organizationId)
               .eq('version', rule.version)
@@ -276,15 +324,21 @@ export class SupabaseStatementRepository implements StatementRepository {
     return ok(toRule(row.value));
   }
 
+  /**
+   * `acct_reconcile` recomputes the ledger balance and the unmatched lines itself, so a client can
+   * never store a "balanced" reconciliation the books do not support.
+   */
   async createReconciliation(reconciliation: Reconciliation): AsyncResult<Reconciliation> {
     const row = await required(
-      this.supabase
-        .from('reconciliations')
-        .insert(toReconciliationInsert(reconciliation))
-        .select('*')
-        .single(),
+      this.supabase.rpc('acct_reconcile', {
+        p_org: reconciliation.organizationId,
+        p_bank_account: reconciliation.bankAccountId,
+        p_statement_date: reconciliation.statementDate,
+        p_statement_balance_minor: reconciliation.statementBalance.amount.toString(),
+        p_id: reconciliation.id,
+      }),
       ReconciliationRowSchema,
-      'reconciliations insert',
+      'acct_reconcile',
     );
     if (!row.ok) return row;
     return ok(toReconciliation(row.value));
@@ -300,7 +354,8 @@ export class SupabaseStatementRepository implements StatementRepository {
         .select('*')
         .eq('organization_id', organizationId)
         .eq('bank_account_id', bankAccountId)
-        .order('statement_date', { ascending: false }),
+        .order('statement_date', { ascending: false })
+        .order('created_at', { ascending: false }),
       ReconciliationRowSchema,
     );
     if (!rows.ok) return rows;

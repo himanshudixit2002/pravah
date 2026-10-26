@@ -2,13 +2,11 @@ import { Money, type OrganizationId } from '@pravah/kernel';
 import { z } from 'zod';
 import {
   RECONCILIATION_STATUSES,
-  RULE_MATCH_TYPES,
   STATEMENT_IMPORT_STATUSES,
   STATEMENT_LINE_STATUSES,
   type BankAccount,
   type BankStatementLine,
   type Reconciliation,
-  type ReconciliationRule,
   type StatementImport,
 } from '../../domain/bank';
 import {
@@ -24,6 +22,11 @@ import {
 } from '../../domain/ids';
 import { PARTY_TYPES } from '../../domain/journal-line';
 import { type NewBankAccountRecord, type StatementImportInput } from '../../domain/ports';
+import {
+  RULE_DIRECTIONS,
+  RULE_MATCH_TYPES,
+  type ReconciliationRule,
+} from '../../domain/reconciliation-rule';
 import {
   DateOnly,
   Minor,
@@ -125,6 +128,8 @@ export const StatementLineRowSchema = z.object({
   matched_journal_id: Uuid.nullable(),
   matched_payment_id: Uuid.nullable(),
   category_account_id: Uuid.nullable(),
+  party_type: z.enum(PARTY_TYPES).nullable(),
+  party_id: z.string().nullable(),
   fingerprint: z.string(),
   created_at: TimestampSchema,
 });
@@ -145,6 +150,8 @@ export function toStatementLine(row: StatementLineRow): BankStatementLine {
     matchedJournalId: row.matched_journal_id as JournalId | null,
     matchedPaymentId: row.matched_payment_id as PaymentId | null,
     categoryAccountId: row.category_account_id as AccountId | null,
+    partyType: row.party_type,
+    partyId: row.party_id,
     fingerprint: row.fingerprint,
     createdAt: row.created_at,
   };
@@ -168,8 +175,13 @@ export const RuleRowSchema = z.object({
   bank_account_id: Uuid.nullable(),
   pattern: z.string(),
   match_type: z.enum(RULE_MATCH_TYPES),
+  amount_minor: NullableMinor,
+  amount_tolerance_minor: Minor,
+  currency: z.string(),
+  direction: z.enum(RULE_DIRECTIONS).nullable(),
   account_id: Uuid,
   party_type: z.enum(PARTY_TYPES).nullable(),
+  party_id: z.string().nullable(),
   priority: z.number().int(),
   is_active: z.boolean(),
   version: z.number().int(),
@@ -183,8 +195,12 @@ export function toRule(row: RuleRow): ReconciliationRule {
     bankAccountId: row.bank_account_id as BankAccountId | null,
     pattern: row.pattern,
     matchType: row.match_type,
+    amount: row.amount_minor === null ? null : Money.of(row.amount_minor, row.currency),
+    amountTolerance: Money.of(row.amount_tolerance_minor, row.currency),
+    direction: row.direction,
     accountId: row.account_id as AccountId,
     partyType: row.party_type,
+    partyId: row.party_id,
     priority: row.priority,
     isActive: row.is_active,
     version: row.version,
@@ -198,8 +214,13 @@ export function toRuleInsert(rule: ReconciliationRule) {
     bank_account_id: rule.bankAccountId,
     pattern: rule.pattern,
     match_type: rule.matchType,
+    amount_minor: rule.amount === null ? null : rule.amount.amount.toString(),
+    amount_tolerance_minor: rule.amountTolerance.amount.toString(),
+    currency: rule.amountTolerance.currency.code,
+    direction: rule.direction,
     account_id: rule.accountId,
     party_type: rule.partyType,
+    party_id: rule.partyId,
     priority: rule.priority,
     is_active: rule.isActive,
   };
@@ -232,20 +253,5 @@ export function toReconciliation(row: ReconciliationRow): Reconciliation {
     status: row.status,
     completedAt: row.completed_at,
     createdAt: row.created_at,
-  };
-}
-
-export function toReconciliationInsert(r: Reconciliation) {
-  return {
-    id: r.id,
-    organization_id: r.organizationId,
-    bank_account_id: r.bankAccountId,
-    statement_date: r.statementDate,
-    statement_balance_minor: r.statementBalance.amount.toString(),
-    ledger_balance_minor: r.ledgerBalance.amount.toString(),
-    difference_minor: r.difference.amount.toString(),
-    currency: r.statementBalance.currency.code,
-    status: r.status,
-    completed_at: r.completedAt === null ? null : r.completedAt.toISOString(),
   };
 }

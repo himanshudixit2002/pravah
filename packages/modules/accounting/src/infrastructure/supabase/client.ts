@@ -10,18 +10,57 @@ export interface PostgrestErrorLike {
   readonly hint?: string | null | undefined;
 }
 
-export interface QueryResponse {
+export interface PostgrestResponse {
   readonly data: unknown;
   readonly error: PostgrestErrorLike | null;
 }
 
 /**
- * supabase-js is used untyped; every builder is awaited through this helper so `any` never
- * reaches adapter code. Rows are then validated with Zod.
+ * The slice of supabase-js this module touches, written structurally so adapters are unit-tested
+ * with plain objects and never instantiate supabase-js's deep query-builder generics (TS2589).
  */
-export async function run(query: PromiseLike<unknown>): Promise<QueryResponse> {
-  const response = (await query) as { data?: unknown; error?: PostgrestErrorLike | null };
-  return { data: response.data ?? null, error: response.error ?? null };
+export interface FilterBuilderLike extends PromiseLike<PostgrestResponse> {
+  select(columns?: string): FilterBuilderLike;
+  eq(column: string, value: unknown): FilterBuilderLike;
+  in(column: string, values: readonly unknown[]): FilterBuilderLike;
+  is(column: string, value: boolean | null): FilterBuilderLike;
+  or(filters: string): FilterBuilderLike;
+  gte(column: string, value: unknown): FilterBuilderLike;
+  lte(column: string, value: unknown): FilterBuilderLike;
+  order(column: string, options?: { ascending?: boolean }): FilterBuilderLike;
+  limit(count: number): FilterBuilderLike;
+  maybeSingle(): PromiseLike<PostgrestResponse>;
+  single(): PromiseLike<PostgrestResponse>;
+}
+
+export interface QueryBuilderLike {
+  select(columns?: string): FilterBuilderLike;
+  insert(values: Record<string, unknown>): FilterBuilderLike;
+  update(values: Record<string, unknown>): FilterBuilderLike;
+  upsert(values: Record<string, unknown>, options?: { onConflict?: string }): FilterBuilderLike;
+}
+
+export interface SupabaseClientLike {
+  from(table: string): QueryBuilderLike;
+  rpc(fn: string, args?: Record<string, unknown>): PromiseLike<PostgrestResponse>;
+}
+
+/**
+ * What the Supabase repositories accept: a real `SupabaseClient` or a `SupabaseClientLike`. The
+ * parameter types are `never` on purpose: a real client is assignable without TypeScript comparing
+ * its query-builder generics, which are too deep to compare structurally (TS2589).
+ */
+export interface AccountingClient {
+  from(relation: never): unknown;
+  rpc(fn: never, args?: never): unknown;
+}
+
+/**
+ * Narrows by assertion; `adapters.test.ts` proves at runtime that a real client exposes exactly the
+ * chain the repositories use.
+ */
+export function asClientLike(client: AccountingClient): SupabaseClientLike {
+  return client as SupabaseClientLike;
 }
 
 const KNOWN_ERRORS = new Map<
@@ -36,6 +75,10 @@ const LEADING_CODE = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/s;
 const UNIQUE_VIOLATIONS: readonly (readonly [string, () => DomainError])[] = [
   ['accounts_organization_id_code_key', () => AccountingErrors.AccountCodeExists()],
   [
+    'accounts_system_key_unique_idx',
+    () => AccountingErrors.InvalidAccount({ field: 'systemKey', reason: 'role already mapped' }),
+  ],
+  [
     'journals_source_unique_idx',
     () => CommonErrors.DuplicateRequest({ reason: 'source already posted' }),
   ],
@@ -47,6 +90,10 @@ const UNIQUE_VIOLATIONS: readonly (readonly [string, () => DomainError])[] = [
   [
     'bank_accounts_account_id_key',
     () => AccountingErrors.InvalidAccount({ field: 'accountId', reason: 'already linked' }),
+  ],
+  [
+    'budgets_organization_id_fiscal_year_id_account_id_branch_id_key',
+    () => CommonErrors.Conflict({ record: 'budget' }),
   ],
 ];
 
@@ -92,10 +139,10 @@ export function parseRow<S extends z.ZodType>(
 
 /** Runs a query and validates the (single or null) row. */
 export async function one<S extends z.ZodType>(
-  query: PromiseLike<unknown>,
+  query: PromiseLike<PostgrestResponse>,
   schema: S,
 ): Promise<Result<z.output<S> | null, DomainError>> {
-  const { data, error } = await run(query);
+  const { data, error } = await query;
   if (error) return err(mapSupabaseError(error));
   if (data === null || data === undefined) return ok(null);
   return parseRow(schema, data);
@@ -103,7 +150,7 @@ export async function one<S extends z.ZodType>(
 
 /** Runs a query (or RPC) that must return one row. */
 export async function required<S extends z.ZodType>(
-  query: PromiseLike<unknown>,
+  query: PromiseLike<PostgrestResponse>,
   schema: S,
   what: string,
 ): Promise<Result<z.output<S>, DomainError>> {
@@ -116,10 +163,10 @@ export async function required<S extends z.ZodType>(
 
 /** Runs a query and validates every row. */
 export async function many<S extends z.ZodType>(
-  query: PromiseLike<unknown>,
+  query: PromiseLike<PostgrestResponse>,
   schema: S,
 ): Promise<Result<z.output<S>[], DomainError>> {
-  const { data, error } = await run(query);
+  const { data, error } = await query;
   if (error) return err(mapSupabaseError(error));
   if (!Array.isArray(data)) return err(RowShapeInvalid({ reason: 'expected an array' }));
   const rows: z.output<S>[] = [];
@@ -133,7 +180,7 @@ export async function many<S extends z.ZodType>(
 
 /** Runs a query that must affect exactly one row (optimistic concurrency) and returns it. */
 export async function exactlyOne<S extends z.ZodType>(
-  query: PromiseLike<unknown>,
+  query: PromiseLike<PostgrestResponse>,
   schema: S,
   conflict: Readonly<Record<string, unknown>>,
 ): Promise<Result<z.output<S>, DomainError>> {

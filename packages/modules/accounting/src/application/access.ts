@@ -20,6 +20,8 @@ export const PERMISSIONS = {
   post: 'ledger.post',
   lockPeriod: 'period.lock',
   reconcile: 'bank.reconcile',
+  /** The accounting policy (approval rule, loyalty point value) is an organisation setting. */
+  settings: 'organization.manage',
 } as const;
 
 /**

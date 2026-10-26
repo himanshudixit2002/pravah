@@ -115,6 +115,43 @@ export interface ValidatedNewAccount {
   readonly currency: string;
 }
 
+/** Custom accounts may only take a purchasing category role (`expense_<category>`); the rest are seeded. */
+export function isCustomSystemKey(value: string): boolean {
+  return EXPENSE_KEY_PATTERN.test(value);
+}
+
+/** The editable columns of an account (`UpdateAccount`); omitted fields stay as they are. */
+export interface AccountPatch {
+  readonly name?: string | undefined;
+  readonly groupKey?: string | undefined;
+  readonly parentId?: AccountId | null | undefined;
+  readonly isActive?: boolean | undefined;
+}
+
+/**
+ * Applies a patch with the same rules as a new account. System accounts carry the roles posting
+ * rules resolve, so they can be renamed and regrouped but never deactivated.
+ */
+export function applyAccountPatch(
+  account: Account,
+  patch: AccountPatch,
+  now: Date,
+): Result<Account> {
+  const name = patch.name === undefined ? account.name : patch.name.trim();
+  if (name.length < 2 || name.length > 120)
+    return err(AccountingErrors.InvalidAccount({ field: 'name' }));
+  const groupKey = patch.groupKey === undefined ? account.groupKey : patch.groupKey.trim();
+  if (!SYSTEM_KEY_PATTERN.test(groupKey))
+    return err(AccountingErrors.InvalidAccount({ field: 'groupKey', value: groupKey }));
+  const parentId = patch.parentId === undefined ? account.parentId : patch.parentId;
+  if (parentId === account.id)
+    return err(AccountingErrors.InvalidAccount({ field: 'parentId', reason: 'self' }));
+  const isActive = patch.isActive ?? account.isActive;
+  if (!isActive && account.isSystem)
+    return err(AccountingErrors.SystemAccountProtected({ accountId: account.id }));
+  return ok({ ...account, name, groupKey, parentId, isActive, updatedAt: now });
+}
+
 /** Normalises and validates a new account; bank and cash flags only make sense on assets. */
 export function validateNewAccount(input: NewAccount): Result<ValidatedNewAccount> {
   const code = input.code.trim();

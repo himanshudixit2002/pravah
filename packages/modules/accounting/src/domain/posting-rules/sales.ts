@@ -1,5 +1,5 @@
 import { type EventPayload } from '@pravah/events';
-import { asId, ok, type BranchId, type Result } from '@pravah/kernel';
+import { Money, asId, ok, type BranchId, type Result } from '@pravah/kernel';
 import { compactLines, credit, debit, type JournalLineInput } from '../journal-line';
 import { bankLedgerAccount, dateOf, moneyOf, type PostingContext, type PostingRule } from './types';
 
@@ -33,7 +33,24 @@ export function taxLines(
   return ok(lines);
 }
 
-/** Dr AR (gross) / Cr Sales (net of discount, ADR-0012) / Cr GST Output per type / Cr or Dr Rounding Off. */
+/**
+ * Net sales: the lines' taxable values, which ADR-0012 defines as net of every pre-supply discount.
+ * An invoice without lines (a summary document) falls back to subtotal minus discounts.
+ */
+export function netSalesOf(payload: EventPayload<'InvoiceIssued'>): Money {
+  if (payload.lines.length === 0)
+    return moneyOf(payload.subtotal).subtract(moneyOf(payload.discountTotal));
+  return payload.lines.reduce(
+    (sum, line) => sum.add(moneyOf(line.taxableAmount)),
+    Money.zero(payload.currency),
+  );
+}
+
+/**
+ * Dr AR (grand total) / Cr Sales (net of discounts, ADR-0012) / Cr GST Output per type and rate /
+ * Cr or Dr Rounding Off. Under reverse charge the recipient pays the tax, so the supplier books no
+ * output tax (CGST Act s.9(3)). Totals that do not add up fail the posting (`ACCT_SOURCE_UNBALANCED`).
+ */
 export const invoiceIssuedRule: PostingRule<'InvoiceIssued'> = (event, context) => {
   const p = event.payload;
   const ar = context.mapping.require('ar');
@@ -42,12 +59,12 @@ export const invoiceIssuedRule: PostingRule<'InvoiceIssued'> = (event, context) 
   if (!sales.ok) return sales;
   const rounding = context.mapping.require('rounding_off');
   if (!rounding.ok) return rounding;
-  const taxes = taxLines(p.taxBreakup, context, 'credit');
+  const taxes = p.reverseCharge ? ok([]) : taxLines(p.taxBreakup, context, 'credit');
   if (!taxes.ok) return taxes;
   const customer =
     p.customerId === null ? {} : { partyType: 'customer' as const, partyId: p.customerId };
   const branchId = p.branchId === null ? null : (asId<'BranchId'>(p.branchId) as BranchId);
-  const netSales = moneyOf(p.subtotal).subtract(moneyOf(p.discountTotal));
+  const netSales = netSalesOf(p);
   const lines = compactLines([
     debit(ar.value, moneyOf(p.grandTotal), customer),
     credit(sales.value, netSales, { branchId }),

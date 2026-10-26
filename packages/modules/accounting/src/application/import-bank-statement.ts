@@ -48,6 +48,7 @@ export class ImportBankStatementUseCase {
       content: p.content,
       format: p.format,
       currency: bank.value.currency,
+      columns: p.columns,
     });
     if (!rows.ok) return rows;
     const existing = await this.deps.statements.listLines(orgId.value, bank.value.id, {});

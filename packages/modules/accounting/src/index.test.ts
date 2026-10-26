@@ -12,8 +12,8 @@ describe('accounting module', () => {
     expect(MODULE_NAME).toBe('accounting');
     expect(AccountingErrors.JournalUnbalanced.code).toBe('ACCT_JOURNAL_UNBALANCED');
     const plain = createInMemoryAccounting();
-    expect(Object.keys(plain.module.useCases)).toHaveLength(22);
-    expect(Object.keys(plain.module.queries)).toHaveLength(27);
+    expect(Object.keys(plain.module.useCases)).toHaveLength(26);
+    expect(Object.keys(plain.module.queries)).toHaveLength(30);
     expect(plain.module.handlers).toHaveLength(defaultPostingRules().eventNames().length + 2);
     const kit = createAccountingTestKit();
     const accounts = await kit.seedChart('services');

@@ -84,6 +84,14 @@ export const ApproveJournalInputSchema = z.object({
 });
 export type ApproveJournalInput = z.input<typeof ApproveJournalInputSchema>;
 
+/** The checker sends a pending journal back; the reason is for the author (logged, not stored). */
+export const RejectJournalInputSchema = z.object({
+  journalId: UuidSchema,
+  expectedVersion: z.number().int().positive().optional(),
+  reason: z.string().min(1).max(300).optional(),
+});
+export type RejectJournalInput = z.input<typeof RejectJournalInputSchema>;
+
 export const ReverseJournalInputSchema = z.object({
   journalId: UuidSchema,
   journalDate: IsoDateSchema.optional(),

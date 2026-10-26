@@ -16,7 +16,11 @@ import {
 } from '@pravah/kernel';
 import { AccountingErrors } from '../../domain/errors';
 import { Journal } from '../../domain/journal';
-import { type PostingDraft } from '../../domain/posting-rules';
+import {
+  INVENTORY_SOURCE_TYPES,
+  SALES_SOURCE_TYPES,
+  type PostingDraft,
+} from '../../domain/posting-rules';
 import { type AccountingDeps } from '../deps';
 import { loadLedgerContext } from '../ledger-context';
 import { postJournal, type PostingActor } from '../posting';
@@ -72,7 +76,37 @@ export async function postFromEvent(
     context.logger.debug('no ledger entry for event', { event: event.name });
     return ok(null);
   }
+  const skip = await parentReversed(deps, organizationId, draft.value);
+  if (!skip.ok) return skip;
+  if (skip.value) {
+    context.logger.info('source document already voided; nothing posted', {
+      event: event.name,
+      sourceType: draft.value.sourceType,
+      sourceId: draft.value.sourceId,
+    });
+    return ok(null);
+  }
   return postDraft(deps, organizationId, draft.value, ledger.value.settings, event);
+}
+
+/**
+ * Follow-up journals of a source document: once the document's own journal is reversed (an invoice
+ * voided before its stock issue arrived), the follow-up is not posted at all.
+ */
+const PARENT_SOURCE_TYPES: Readonly<Record<string, string>> = {
+  [INVENTORY_SOURCE_TYPES.issue]: SALES_SOURCE_TYPES.invoice,
+};
+
+async function parentReversed(
+  deps: HandlerDeps,
+  organizationId: OrganizationId,
+  draft: PostingDraft,
+): AsyncResult<boolean> {
+  const parentType = PARENT_SOURCE_TYPES[draft.sourceType];
+  if (parentType === undefined) return ok(false);
+  const parent = await deps.journals.findBySource(organizationId, parentType, draft.sourceId);
+  if (!parent.ok) return parent;
+  return ok(parent.value?.status === 'reversed');
 }
 
 async function postDraft(

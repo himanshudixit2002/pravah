@@ -20,6 +20,7 @@ import {
 import { type Journal } from './journal';
 import { type NewAccountRecord, type PostJournalOptions } from './ledger-ports';
 import { type ReconciliationRule } from './reconciliation-rule';
+import { type StatementColumnMapping } from './statement-csv';
 
 export interface NewBankAccountRecord {
   readonly id: BankAccountId;
@@ -122,12 +123,16 @@ export interface StatementRepository {
 
 export type StatementFileFormat = 'csv' | 'xlsx';
 
-/** Turns an uploaded statement into rows. CSV is built; Excel plugs in behind the same port. */
+/**
+ * Turns an uploaded statement into rows. CSV is built; Excel plugs in behind the same port.
+ * `columns` carries the header names the import wizard mapped (they override the aliases).
+ */
 export interface StatementParser {
   readonly formats: readonly StatementFileFormat[];
   parse(input: {
     readonly content: string;
     readonly format: StatementFileFormat;
     readonly currency: string;
+    readonly columns?: StatementColumnMapping | undefined;
   }): Result<readonly ParsedStatementRow[]>;
 }

@@ -1,15 +1,22 @@
-import { CommonErrors, err, ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
+import {
+  CommonErrors,
+  err,
+  ok,
+  type AsyncResult,
+  type OrganizationId,
+  type Result,
+} from '@pravah/kernel';
 import { type Account } from '../../domain/account';
 import {
   type BankAccount,
   type BankStatementLine,
   type Reconciliation,
-  type ReconciliationRule,
+  type StatementCategory,
   type StatementImport,
 } from '../../domain/bank';
 import { AccountingErrors } from '../../domain/errors';
 import { type AccountId, type BankAccountId, type StatementLineId } from '../../domain/ids';
-import { type Journal } from '../../domain/journal';
+import { JOURNAL_SOURCE_TYPES, Journal } from '../../domain/journal';
 import {
   type BankAccountRepository,
   type MatchStatementLineCommand,
@@ -17,6 +24,7 @@ import {
   type StatementLineFilter,
   type StatementRepository,
 } from '../../domain/ports';
+import { type ReconciliationRule } from '../../domain/reconciliation-rule';
 import { type InMemoryAccountingDatabase } from './database';
 
 export class InMemoryBankAccountRepository implements BankAccountRepository {
@@ -47,8 +55,11 @@ export class InMemoryBankAccountRepository implements BankAccountRepository {
     );
   }
 
+  /** Same order as `acct_create_bank_account`: ledger account, bank account, opening journal. */
   create(input: Parameters<BankAccountRepository['create']>[0]): AsyncResult<BankAccount> {
     const { bankAccount, ledgerAccount, openingJournal, posting } = input;
+    const now = this.db.clock.now();
+    let created: Account | null = null;
     if (ledgerAccount !== null) {
       const taken = [...this.db.accounts.values()].some(
         (a) => a.organizationId === ledgerAccount.organizationId && a.code === ledgerAccount.code,
@@ -57,16 +68,13 @@ export class InMemoryBankAccountRepository implements BankAccountRepository {
         return Promise.resolve(
           err(AccountingErrors.AccountCodeExists({ code: ledgerAccount.code })),
         );
-      const now = this.db.clock.now();
-      const account: Account = {
-        ...ledgerAccount,
-        isActive: true,
-        version: 1,
-        createdAt: now,
-        updatedAt: now,
-      };
-      this.db.accounts.set(account.id, account);
+      created = { ...ledgerAccount, isActive: true, version: 1, createdAt: now, updatedAt: now };
     }
+    const ledger = created ?? this.db.accounts.get(bankAccount.accountId);
+    if (ledger?.organizationId !== bankAccount.organizationId || !(ledger.isBank || ledger.isCash))
+      return Promise.resolve(
+        err(AccountingErrors.InvalidAccount({ field: 'accountId', reason: 'not a bank account' })),
+      );
     const linked = [...this.db.bankAccounts.values()].some(
       (b) => b.accountId === bankAccount.accountId,
     );
@@ -74,19 +82,22 @@ export class InMemoryBankAccountRepository implements BankAccountRepository {
       return Promise.resolve(
         err(AccountingErrors.InvalidAccount({ field: 'accountId', reason: 'already linked' })),
       );
-    const now = this.db.clock.now();
-    const created: BankAccount = { ...bankAccount, version: 1, createdAt: now, updatedAt: now };
-    this.db.bankAccounts.set(created.id, created);
+    if (created !== null) this.db.accounts.set(created.id, created);
+    const bank: BankAccount = { ...bankAccount, version: 1, createdAt: now, updatedAt: now };
+    this.db.bankAccounts.set(bank.id, bank);
     if (openingJournal !== null && posting !== null) {
       const posted = this.db.postJournal(openingJournal, posting);
       if (!posted.ok) {
-        this.db.bankAccounts.delete(created.id);
+        this.db.bankAccounts.delete(bank.id);
+        if (created !== null) this.db.accounts.delete(created.id);
         return Promise.resolve(posted);
       }
     }
-    return Promise.resolve(ok(created));
+    return Promise.resolve(ok(bank));
   }
 }
+
+type MatchOutcome = Result<{ line: BankStatementLine; journal: Journal | null }>;
 
 export class InMemoryStatementRepository implements StatementRepository {
   constructor(private readonly db: InMemoryAccountingDatabase) {}
@@ -117,6 +128,8 @@ export class InMemoryStatementRepository implements StatementRepository {
         matchedJournalId: null,
         matchedPaymentId: null,
         categoryAccountId: null,
+        partyType: null,
+        partyId: null,
         fingerprint: row.fingerprint,
         createdAt: input.at,
       };
@@ -161,12 +174,17 @@ export class InMemoryStatementRepository implements StatementRepository {
 
   setCategory(
     line: BankStatementLine,
-    categoryAccountId: AccountId | null,
+    category: StatementCategory,
   ): AsyncResult<BankStatementLine> {
     const stored = this.db.statementLines.get(line.id);
-    if (!stored)
+    if (stored?.organizationId !== line.organizationId)
       return Promise.resolve(err(AccountingErrors.StatementLineNotFound({ lineId: line.id })));
-    const saved = { ...stored, categoryAccountId };
+    const saved: BankStatementLine = {
+      ...stored,
+      categoryAccountId: category.accountId,
+      partyType: category.partyType,
+      partyId: category.partyId,
+    };
     this.db.statementLines.set(saved.id, saved);
     return Promise.resolve(ok(saved));
   }
@@ -174,62 +192,84 @@ export class InMemoryStatementRepository implements StatementRepository {
   match(
     input: MatchStatementLineCommand,
   ): AsyncResult<{ line: BankStatementLine; journal: Journal | null }> {
+    return Promise.resolve(this.applyMatch(input));
+  }
+
+  private applyMatch(input: MatchStatementLineCommand): MatchOutcome {
     const stored = this.db.statementLines.get(input.line.id);
-    if (!stored)
-      return Promise.resolve(
-        err(AccountingErrors.StatementLineNotFound({ lineId: input.line.id })),
-      );
+    if (stored?.organizationId !== input.line.organizationId)
+      return err(AccountingErrors.StatementLineNotFound({ lineId: input.line.id }));
     if (input.action !== 'unmatch' && stored.status !== 'unmatched')
-      return Promise.resolve(
-        err(AccountingErrors.StatementLineAlreadyMatched({ lineId: stored.id })),
-      );
-    let journal: Journal | null = null;
-    let next: BankStatementLine;
+      return err(AccountingErrors.StatementLineAlreadyMatched({ lineId: stored.id }));
     switch (input.action) {
       case 'match_journal':
-        if (input.journalId === null || !this.db.journals.has(input.journalId))
-          return Promise.resolve(
-            err(AccountingErrors.JournalNotFound({ journalId: input.journalId })),
-          );
-        next = {
-          ...stored,
-          status: 'matched',
-          matchedJournalId: input.journalId,
-          matchedPaymentId: null,
-        };
-        break;
+        return this.matchJournal(stored, input);
       case 'match_payment':
-        next = {
-          ...stored,
-          status: 'matched',
-          matchedJournalId: null,
-          matchedPaymentId: input.paymentId,
-        };
-        break;
+        if (input.paymentId === null)
+          return err(CommonErrors.ValidationFailed({ field: 'paymentId' }));
+        return this.save({ ...stored, status: 'matched', matchedPaymentId: input.paymentId }, null);
       case 'categorize': {
-        if (input.journal === null || input.posting === null)
-          return Promise.resolve(err(CommonErrors.ValidationFailed({ field: 'journal' })));
+        if (input.journal === null || input.posting === null || input.category === null)
+          return err(CommonErrors.ValidationFailed({ field: 'journal' }));
         const posted = this.db.postJournal(input.journal, input.posting);
-        if (!posted.ok) return Promise.resolve(posted);
-        journal = posted.value;
-        next = {
-          ...stored,
-          status: 'matched',
-          matchedJournalId: journal.id,
-          matchedPaymentId: null,
-          categoryAccountId: input.categoryAccountId,
-        };
-        break;
+        if (!posted.ok) return posted;
+        return this.save(
+          {
+            ...stored,
+            status: 'matched',
+            matchedJournalId: posted.value.id,
+            categoryAccountId: input.category.accountId,
+            partyType: input.category.partyType,
+            partyId: input.category.partyId,
+          },
+          posted.value,
+        );
       }
       case 'exclude':
-        next = { ...stored, status: 'excluded' };
-        break;
+        return this.save({ ...stored, status: 'excluded' }, null);
       case 'unmatch':
-        next = { ...stored, status: 'unmatched', matchedJournalId: null, matchedPaymentId: null };
-        break;
+        return this.unmatch(stored, input);
     }
-    this.db.statementLines.set(next.id, next);
-    return Promise.resolve(ok({ line: next, journal }));
+  }
+
+  private matchJournal(stored: BankStatementLine, input: MatchStatementLineCommand): MatchOutcome {
+    const journal = input.journalId === null ? undefined : this.db.journals.get(input.journalId);
+    if (journal?.organizationId !== stored.organizationId || journal.status !== 'posted')
+      return err(AccountingErrors.JournalNotFound({ journalId: input.journalId }));
+    const bank = this.db.bankAccounts.get(stored.bankAccountId);
+    if (!journal.lines.some((l) => l.accountId === bank?.accountId))
+      return err(AccountingErrors.StatementMatchInvalid({ journalId: journal.id }));
+    const taken = [...this.db.statementLines.values()].some(
+      (l) => l.bankAccountId === stored.bankAccountId && l.matchedJournalId === journal.id,
+    );
+    if (taken) return err(AccountingErrors.StatementMatchInvalid({ journalId: journal.id }));
+    return this.save({ ...stored, status: 'matched', matchedJournalId: journal.id }, null);
+  }
+
+  /** Clears the match; a categorisation journal the line owns is reversed in the same step. */
+  private unmatch(stored: BankStatementLine, input: MatchStatementLineCommand): MatchOutcome {
+    const cleared: BankStatementLine = {
+      ...stored,
+      status: 'unmatched',
+      matchedJournalId: null,
+      matchedPaymentId: null,
+    };
+    const owned =
+      stored.matchedJournalId === null ? undefined : this.db.journals.get(stored.matchedJournalId);
+    const ownedByLine =
+      owned?.sourceType === JOURNAL_SOURCE_TYPES.statement &&
+      (owned.sourceId ?? '').startsWith(`${stored.id}:`) &&
+      owned.status === 'posted';
+    if (!ownedByLine || input.journal === null || input.posting === null)
+      return this.save(cleared, null);
+    const reversed = this.db.reverse(Journal.rehydrate(owned), input.journal, input.posting);
+    if (!reversed.ok) return reversed;
+    return this.save(cleared, reversed.value.reversal);
+  }
+
+  private save(line: BankStatementLine, journal: Journal | null): MatchOutcome {
+    this.db.statementLines.set(line.id, line);
+    return ok({ line, journal });
   }
 
   listRules(organizationId: OrganizationId): AsyncResult<readonly ReconciliationRule[]> {
@@ -240,8 +280,13 @@ export class InMemoryStatementRepository implements StatementRepository {
 
   saveRule(rule: ReconciliationRule): AsyncResult<ReconciliationRule> {
     const stored = this.db.rules.get(rule.id);
-    if (stored && stored.version !== rule.version)
-      return Promise.resolve(err(CommonErrors.Conflict({ record: 'rule' })));
+    if (
+      stored &&
+      (stored.organizationId !== rule.organizationId || stored.version !== rule.version)
+    )
+      return Promise.resolve(
+        err(CommonErrors.Conflict({ record: 'rule', expected: rule.version })),
+      );
     const saved = { ...rule, version: stored ? stored.version + 1 : 1 };
     this.db.rules.set(saved.id, saved);
     return Promise.resolve(ok(saved));
@@ -260,7 +305,11 @@ export class InMemoryStatementRepository implements StatementRepository {
       ok(
         [...this.db.reconciliations.values()]
           .filter((r) => r.organizationId === organizationId && r.bankAccountId === bankAccountId)
-          .sort((a, b) => b.statementDate.localeCompare(a.statementDate)),
+          .sort(
+            (a, b) =>
+              b.statementDate.localeCompare(a.statementDate) ||
+              b.createdAt.getTime() - a.createdAt.getTime(),
+          ),
       ),
     );
   }

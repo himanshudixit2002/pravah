@@ -35,6 +35,10 @@ export class RejectJournalUseCase {
     if (!rejected.ok) return rejected;
     const saved = await this.deps.journals.saveDraft(journal.value);
     if (!saved.ok) return saved;
+    ctx.logger.info('journal sent back to its author', {
+      journalId: journal.value.id,
+      reason: parsed.value.reason ?? null,
+    });
     return ok(toJournalDto(saved.value));
   }
 }

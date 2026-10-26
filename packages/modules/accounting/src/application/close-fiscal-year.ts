@@ -30,10 +30,11 @@ type Deps = Pick<
 
 /**
  * Year-end (`period.lock`, `accounting.full`): posts the closing journal (income and expenses into
- * retained earnings) on the last day, locks every period, marks the year closed and opens the next
- * year. Balance-sheet balances carry forward by nature (the ledger is continuous), so they are the
- * next year's opening balances; the P&L accounts start the new year at zero. The database verifies
- * that the P&L really nets to zero before it closes the year.
+ * retained earnings) on the last day, even into a locked final month, locks every period, marks the
+ * year closed and opens the next year. Balance-sheet balances carry forward by nature (the ledger is
+ * continuous), so they are the next year's opening balances; the P&L accounts start the new year at
+ * zero. Years close in order, so each result reaches retained earnings exactly once. The database
+ * builds the closing lines itself and verifies the P&L nets to zero before it closes the year.
  */
 export class CloseFiscalYearUseCase {
   constructor(private readonly deps: Deps) {}
@@ -56,6 +57,16 @@ export class CloseFiscalYearUseCase {
     const year = fy.value;
     if (!transitionFiscalYear(year.status, 'close').ok)
       return err(AccountingErrors.FiscalYearClosed({ fiscalYearId: year.id }));
+    const years = await this.deps.periods.listFiscalYears(orgId.value);
+    if (!years.ok) return years;
+    const earlierOpen = years.value.find((y) => y.status === 'open' && y.endDate < year.startDate);
+    if (earlierOpen !== undefined)
+      return err(
+        AccountingErrors.PreviousYearOpen({
+          fiscalYearId: earlierOpen.id,
+          label: earlierOpen.label,
+        }),
+      );
     const context = await loadLedgerContext(this.deps, orgId.value);
     if (!context.ok) return context;
     const periods = await this.deps.periods.listPeriods(orgId.value, year.id);
@@ -100,7 +111,11 @@ export class CloseFiscalYearUseCase {
       fiscalYear: year,
       closingJournal: journal,
       closingPeriodId: closingPeriod.id,
-      nextYear: nextFiscalYearBounds(year, context.value.settings.fiscalYearStartMonth),
+      nextYear: nextFiscalYearBounds(
+        year,
+        context.value.settings.fiscalYearStartMonth,
+        years.value,
+      ),
       by: ctx.actorId,
       at: ctx.clock.now(),
       correlationId: ctx.correlationId,

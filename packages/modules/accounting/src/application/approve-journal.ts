@@ -8,7 +8,7 @@ import {
 } from '@pravah/kernel';
 import { AccountingErrors } from '../domain/errors';
 import { type JournalId } from '../domain/ids';
-import { type Journal } from '../domain/journal';
+import { JOURNAL_SOURCE_TYPES, type Journal } from '../domain/journal';
 import {
   ApproveJournalInputSchema,
   type ApproveJournalInput,
@@ -56,9 +56,10 @@ export async function loadReviewableJournal(
 }
 
 /**
- * Maker-checker (`ledger.post`, `accounting.full`): posts a draft or pending journal. The author
- * cannot approve their own pending entry unless they hold the wildcard permission (owners of very
- * small businesses work alone); `acct_post_journal` enforces the same rule.
+ * Maker-checker (`ledger.post`, `accounting.full`): posts a draft or pending journal. A journal
+ * waiting for approval, and any manual journal while the organisation requires approval, needs a
+ * checker other than its author, unless the author holds the wildcard permission (owners of very
+ * small businesses work alone). `acct_post_journal` enforces the same rule.
  */
 export class ApproveJournalUseCase {
   constructor(private readonly deps: Deps) {}
@@ -75,13 +76,15 @@ export class ApproveJournalUseCase {
       parsed.value.expectedVersion,
     );
     if (!journal.ok) return journal;
-    const author = journal.value.snapshot().createdBy;
-    const selfApproval =
-      journal.value.status === 'pending_approval' && author !== null && author === ctx.actorId;
-    if (selfApproval && ctx.permissions !== '*')
-      return err(CommonErrors.Forbidden({ reason: 'a journal cannot be approved by its author' }));
     const settings = await this.deps.settings.get(orgId.value);
     if (!settings.ok) return settings;
+    const author = journal.value.snapshot().createdBy;
+    const needsChecker =
+      journal.value.status === 'pending_approval' ||
+      (settings.value.requireJournalApproval &&
+        journal.value.sourceType === JOURNAL_SOURCE_TYPES.manual);
+    if (needsChecker && author !== null && author === ctx.actorId && ctx.permissions !== '*')
+      return err(CommonErrors.Forbidden({ reason: 'a journal cannot be approved by its author' }));
     const posted = await postJournal(
       this.deps,
       journal.value,

@@ -126,21 +126,16 @@ export function toPartyEntry(row: z.output<typeof PartyEntryRowSchema>): PartyEn
 }
 
 export const OrganizationSettingsRowSchema = z.object({
+  display_name: z.string(),
   fiscal_year_start_month: z.number().int().min(1).max(12),
-  currency: z.string(),
+  currency: z.string().length(3),
   timezone: z.string(),
   business_type: z.string(),
-  settings: z
-    .object({
-      accounting: z
-        .object({
-          requireJournalApproval: z.boolean().optional(),
-          loyaltyPointValueMinor: z.union([z.number().int(), z.string().regex(/^\d+$/)]).optional(),
-        })
-        .partial()
-        .optional(),
-    })
-    .passthrough()
-    .nullable()
-    .default({}),
+});
+
+export const AccountingSettingsRowSchema = z.object({
+  organization_id: Uuid,
+  require_journal_approval: z.boolean(),
+  loyalty_point_value_minor: Minor,
+  version: z.number().int(),
 });

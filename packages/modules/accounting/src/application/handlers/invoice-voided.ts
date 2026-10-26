@@ -1,14 +1,18 @@
 import { defineHandler, type EventHandler } from '@pravah/events';
-import { asId, ok, systemClock, type AsyncResult, type OrganizationId } from '@pravah/kernel';
+import { asId, err, ok, systemClock, type AsyncResult, type OrganizationId } from '@pravah/kernel';
+import { AccountingErrors } from '../../domain/errors';
 import { INVENTORY_SOURCE_TYPES, SALES_SOURCE_TYPES } from '../../domain/posting-rules';
 import { reverseJournal } from '../reverse-journal';
 import { eventActor, type HandlerDeps } from './auto-post';
 
 /**
- * A voided invoice is reversed, not deleted. Its COGS journal is reversed too: the inventory module
+ * A voided invoice is reversed, not deleted, and so is its COGS journal: the inventory module
  * returns voided stock at its original cost, so leaving COGS in place would understate inventory.
- * Either journal may be missing (voided before the worker posted it) or already reversed; both are
- * fine for an at-least-once handler.
+ *
+ * Delivery is at least once and unordered. When the invoice journal does not exist yet the handler
+ * fails, so the event is retried after `InvoiceIssued` has posted; a missing COGS journal is normal
+ * (services, untracked items) and a late `InventoryIssued` for a voided invoice is skipped by the
+ * auto-posting guard. An already reversed journal makes the handler a no-op.
  */
 export function invoiceVoidedHandler(deps: HandlerDeps): EventHandler<'InvoiceVoided'> {
   return defineHandler({
@@ -16,31 +20,39 @@ export function invoiceVoidedHandler(deps: HandlerDeps): EventHandler<'InvoiceVo
     event: 'InvoiceVoided',
     async handle(event, context): AsyncResult<void> {
       const organizationId = asId<'OrganizationId'>(event.payload.organizationId) as OrganizationId;
+      const invoiceId = event.payload.invoiceId;
       const actor = eventActor(event, deps.clock ?? systemClock);
-      const sources = [SALES_SOURCE_TYPES.invoice, INVENTORY_SOURCE_TYPES.issue];
-      for (const sourceType of sources) {
-        const original = await deps.journals.findBySource(
-          organizationId,
-          sourceType,
-          event.payload.invoiceId,
+      const invoice = await deps.journals.findBySource(
+        organizationId,
+        SALES_SOURCE_TYPES.invoice,
+        invoiceId,
+      );
+      if (!invoice.ok) return invoice;
+      if (invoice.value === null)
+        return err(
+          AccountingErrors.JournalNotFound({ invoiceId, reason: 'invoice not posted yet; retry' }),
         );
-        if (!original.ok) return original;
-        if (original.value === null) {
-          context.logger.info('voided invoice had no journal to reverse', {
-            invoiceId: event.payload.invoiceId,
-            sourceType,
-          });
-          continue;
-        }
-        if (original.value.status !== 'posted') continue;
+      const cogs = await deps.journals.findBySource(
+        organizationId,
+        INVENTORY_SOURCE_TYPES.issue,
+        invoiceId,
+      );
+      if (!cogs.ok) return cogs;
+      for (const original of [invoice.value, cogs.value]) {
+        if (original?.status !== 'posted') continue;
         const reversed = await reverseJournal(
           deps,
           organizationId,
-          original.value,
+          original,
           { journalDate: null, reason: `Invoice voided: ${event.payload.reason}` },
           actor,
         );
         if (!reversed.ok) return reversed;
+        context.logger.info('voided invoice reversed', {
+          invoiceId,
+          journalId: original.id,
+          reversalId: reversed.value.reversal.id,
+        });
       }
       return ok();
     },

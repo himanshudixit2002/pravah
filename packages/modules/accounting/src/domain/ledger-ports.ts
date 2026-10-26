@@ -15,7 +15,7 @@ import { type Journal } from './journal';
 import { type JournalStatus } from './journal-status';
 import { type AccountingPeriod, type FiscalYear, type FiscalYearBounds } from './period';
 import { type RecurringJournal } from './recurring';
-import { type AccountingSettings } from './settings';
+import { type AccountingPolicy, type AccountingSettings } from './settings';
 
 /** A validated account definition with its id assigned by the use case. */
 export type NewAccountRecord = ValidatedNewAccount & { readonly id: AccountId };
@@ -77,12 +77,22 @@ export interface JournalRepository {
    * (sourceType, sourceId) that already exists is returned unchanged, which makes auto-posting idempotent.
    */
   post(journal: Journal, options: PostJournalOptions): AsyncResult<Journal>;
-  /** Posts the mirror journal and marks the original reversed, in one transaction. */
+  /**
+   * Posts the mirror journal and marks the original reversed, in one transaction. A journal that is
+   * not posted, or already reversed, is refused; the database builds the mirror lines itself.
+   */
   reverse(
-    original: Journal,
-    reversal: Journal,
-    options: PostJournalOptions,
+    command: ReverseJournalCommand,
   ): AsyncResult<{ readonly original: Journal; readonly reversal: Journal }>;
+}
+
+export interface ReverseJournalCommand {
+  readonly original: Journal;
+  /** The mirror built by `Journal.reversal`; its id and date are kept by every adapter. */
+  readonly reversal: Journal;
+  /** Why the journal is reversed; the narration reads `Reversal of <number>: <reason>`. */
+  readonly reason: string;
+  readonly posting: PostJournalOptions;
 }
 
 export interface CloseFiscalYearCommand {
@@ -143,8 +153,17 @@ export interface RecurringJournalRepository {
   save(recurring: RecurringJournal): AsyncResult<RecurringJournal>;
 }
 
-export interface AccountingSettingsReader {
+/**
+ * Organisation facts (calendar, currency, zone, business type) plus the accounting policy this module
+ * owns. `savePolicy` is optimistic on `policyVersion` (0 before the first save).
+ */
+export interface AccountingSettingsRepository {
   get(organizationId: OrganizationId): AsyncResult<AccountingSettings>;
+  savePolicy(
+    organizationId: OrganizationId,
+    policy: AccountingPolicy,
+    expectedVersion: number,
+  ): AsyncResult<AccountingSettings>;
 }
 
 /**

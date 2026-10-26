@@ -135,6 +135,8 @@ export interface RegisterRow {
   readonly sourceId: string | null;
   readonly partyId: string | null;
   readonly narration: string;
+  /** Voided (reversed) documents stay listed for the audit trail but count in no total. */
+  readonly isReversed: boolean;
   readonly taxable: Money;
   readonly tax: Money;
   readonly total: Money;
@@ -149,7 +151,8 @@ export interface Register {
 
 /**
  * Sales register (control = AR, credit notes negative) or purchase register (control = AP). The
- * control line gives the document total and party; tax-account lines give the tax; the rest is taxable.
+ * control line gives the document total and party; tax-account lines give the tax; the rest is
+ * taxable. A reversed (voided) document is listed but left out of the totals.
  */
 export function buildRegister(
   entries: readonly LedgerEntry[],
@@ -188,25 +191,19 @@ export function buildRegister(
       sourceId: control.sourceId,
       partyId: control.partyId,
       narration: control.narration,
+      isReversed: control.journalStatus === 'reversed',
       taxable: total.subtract(tax),
       tax,
       total,
     });
   }
+  const counted = rows.filter((r) => !r.isReversed);
+  const sum = (pick: (r: RegisterRow) => Money) => Money.sum(counted.map(pick), currency);
   return {
     rows,
-    taxable: Money.sum(
-      rows.map((r) => r.taxable),
-      currency,
-    ),
-    tax: Money.sum(
-      rows.map((r) => r.tax),
-      currency,
-    ),
-    total: Money.sum(
-      rows.map((r) => r.total),
-      currency,
-    ),
+    taxable: sum((r) => r.taxable),
+    tax: sum((r) => r.tax),
+    total: sum((r) => r.total),
   };
 }
 

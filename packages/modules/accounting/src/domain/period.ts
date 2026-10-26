@@ -68,11 +68,35 @@ export function fiscalYearBounds(date: IsoDate, startMonth: number): FiscalYearB
   return { label, startDate, endDate };
 }
 
+/**
+ * The fiscal year to create for `date`: the calendar year of `startMonth`, clipped so it never
+ * overlaps a year that already exists. After an organisation changes its start month the first new
+ * year is a shorter transition year; when its calendar label is taken it gets a `T` suffix. Same
+ * rule as `app.acct_fiscal_year_for`.
+ */
+export function fiscalYearBoundsAround(
+  date: IsoDate,
+  startMonth: number,
+  existing: readonly FiscalYearBounds[],
+): FiscalYearBounds {
+  const base = fiscalYearBounds(date, startMonth);
+  let startDate = base.startDate;
+  let endDate = base.endDate;
+  for (const year of existing) {
+    if (year.endDate < date && year.endDate >= startDate) startDate = addDays(year.endDate, 1);
+    if (year.startDate > date && year.startDate <= endDate) endDate = addDays(year.startDate, -1);
+  }
+  const taken = existing.some((year) => year.label === base.label);
+  return { label: taken ? `${base.label}T` : base.label, startDate, endDate };
+}
+
+/** The year after `current`, clipped against the years that already exist. */
 export function nextFiscalYearBounds(
   current: FiscalYearBounds,
   startMonth: number,
+  existing: readonly FiscalYearBounds[] = [current],
 ): FiscalYearBounds {
-  return fiscalYearBounds(addDays(current.endDate, 1), startMonth);
+  return fiscalYearBoundsAround(addDays(current.endDate, 1), startMonth, existing);
 }
 
 /** Calendar-month periods covering the fiscal year; the first and last align to the year's bounds. */

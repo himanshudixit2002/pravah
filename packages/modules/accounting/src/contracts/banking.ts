@@ -1,10 +1,14 @@
 import { z } from 'zod';
 import {
   RECONCILIATION_STATUSES,
-  RULE_MATCH_TYPES,
   STATEMENT_IMPORT_STATUSES,
   STATEMENT_LINE_STATUSES,
 } from '../domain/bank';
+import {
+  MAX_RULE_PATTERN_LENGTH,
+  RULE_DIRECTIONS,
+  RULE_MATCH_TYPES,
+} from '../domain/reconciliation-rule';
 import {
   CurrencySchema,
   IsoDateSchema,
@@ -63,6 +67,8 @@ export const StatementLineDtoSchema = z.object({
   matchedJournalId: UuidSchema.nullable(),
   matchedPaymentId: UuidSchema.nullable(),
   categoryAccountId: UuidSchema.nullable(),
+  partyType: PartyTypeSchema.nullable(),
+  partyId: z.string().nullable(),
   fingerprint: z.string(),
 });
 export type StatementLineDto = z.infer<typeof StatementLineDtoSchema>;
@@ -77,10 +83,24 @@ export const StatementImportDtoSchema = z.object({
 });
 export type StatementImportDto = z.infer<typeof StatementImportDtoSchema>;
 
+/** Header names chosen in the import wizard; each overrides the built-in header aliases. */
+export const StatementColumnMappingSchema = z
+  .object({
+    date: z.string().min(1).max(60),
+    narration: z.string().min(1).max(60),
+    debit: z.string().min(1).max(60),
+    credit: z.string().min(1).max(60),
+    balance: z.string().min(1).max(60),
+    amount: z.string().min(1).max(60),
+  })
+  .partial();
+export type StatementColumnMappingDto = z.infer<typeof StatementColumnMappingSchema>;
+
 export const ImportBankStatementInputSchema = z.object({
   bankAccountId: UuidSchema,
   format: z.enum(['csv', 'xlsx']).default('csv'),
   content: z.string().min(1).max(5_000_000),
+  columns: StatementColumnMappingSchema.default({}),
   fileId: UuidSchema.nullable().default(null),
   /** `preview` parses and flags duplicates; `commit` stores the new lines. */
   mode: z.enum(['preview', 'commit']).default('preview'),
@@ -113,8 +133,12 @@ export const ReconciliationRuleDtoSchema = z.object({
   bankAccountId: UuidSchema.nullable(),
   pattern: z.string(),
   matchType: z.enum(RULE_MATCH_TYPES),
+  amount: MoneyDtoSchema.nullable(),
+  amountTolerance: MoneyDtoSchema,
+  direction: z.enum(RULE_DIRECTIONS).nullable(),
   accountId: UuidSchema,
   partyType: PartyTypeSchema.nullable(),
+  partyId: z.string().nullable(),
   priority: z.number().int(),
   isActive: z.boolean(),
   version: z.number().int(),
@@ -124,10 +148,16 @@ export type ReconciliationRuleDto = z.infer<typeof ReconciliationRuleDtoSchema>;
 export const SaveReconciliationRuleInputSchema = z.object({
   id: UuidSchema.optional(),
   bankAccountId: UuidSchema.nullable().default(null),
-  pattern: z.string().min(1).max(200),
+  pattern: z.string().min(1).max(MAX_RULE_PATTERN_LENGTH),
   matchType: z.enum(RULE_MATCH_TYPES).default('contains'),
+  /** Match only lines of this amount (plus or minus `amountTolerance`). */
+  amount: MoneyDtoSchema.nullable().default(null),
+  amountTolerance: MoneyDtoSchema.nullable().default(null),
+  /** `debit` = money out, `credit` = money in; null matches both. */
+  direction: z.enum(RULE_DIRECTIONS).nullable().default(null),
   accountId: UuidSchema,
   partyType: PartyTypeSchema.nullable().default(null),
+  partyId: UuidSchema.nullable().default(null),
   priority: z.number().int().min(0).max(10_000).default(100),
   isActive: z.boolean().default(true),
 });
@@ -149,7 +179,10 @@ export const MatchStatementLineInputSchema = z.discriminatedUnion('action', [
     action: z.literal('categorize'),
     lineId: UuidSchema,
     categoryAccountId: UuidSchema,
-    narration: z.string().max(300).optional(),
+    /** Omitted: the counterparty a rule suggested on the line; null clears it. */
+    partyType: PartyTypeSchema.nullable().optional(),
+    partyId: UuidSchema.nullable().optional(),
+    narration: z.string().min(1).max(300).optional(),
   }),
   z.object({ action: z.literal('exclude'), lineId: UuidSchema }),
   z.object({ action: z.literal('unmatch'), lineId: UuidSchema }),

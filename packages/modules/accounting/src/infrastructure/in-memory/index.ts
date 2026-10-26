@@ -9,4 +9,5 @@ export {
   InMemoryFixedAssetRepository,
   InMemoryRecurringJournalRepository,
 } from './asset-repositories';
-export { InMemoryAccountingSettingsReader, InMemoryReportReadModel } from './report-read-model';
+export { InMemoryReportReadModel } from './report-read-model';
+export { InMemoryAccountingSettingsRepository } from './settings-repository';

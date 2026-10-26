@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { InMemoryEventBus, type EventPublisher } from '@pravah/events';
 import {
   CryptoIdGenerator,
@@ -16,7 +15,7 @@ import { TallyXmlExporter } from './export/tally-xml-exporter';
 import {
   InMemoryAccountRepository,
   InMemoryAccountingDatabase,
-  InMemoryAccountingSettingsReader,
+  InMemoryAccountingSettingsRepository,
   InMemoryBankAccountRepository,
   InMemoryBudgetRepository,
   InMemoryExchangeRateRepository,
@@ -33,7 +32,7 @@ import {
 } from './statement-parsers/csv-statement-parser';
 import {
   SupabaseAccountRepository,
-  SupabaseAccountingSettingsReader,
+  SupabaseAccountingSettingsRepository,
   SupabaseBankAccountRepository,
   SupabaseBudgetRepository,
   SupabaseExchangeRateRepository,
@@ -44,6 +43,7 @@ import {
   SupabaseReportReadModel,
   SupabaseStatementRepository,
   outboxAppendedBySql,
+  type AccountingClient,
 } from './supabase';
 
 export interface InMemoryAccountingOptions {
@@ -60,7 +60,7 @@ export interface InMemoryAccounting {
   readonly db: InMemoryAccountingDatabase;
   readonly deps: AccountingDeps;
   readonly module: AccountingModule;
-  readonly settings: InMemoryAccountingSettingsReader;
+  readonly settings: InMemoryAccountingSettingsRepository;
 }
 
 /** Everything wired to in-memory adapters: tests, demos and other modules' test setups. */
@@ -70,7 +70,7 @@ export function createInMemoryAccounting(
   const clock = options.clock ?? systemClock;
   const ids = options.ids ?? new CryptoIdGenerator();
   const db = new InMemoryAccountingDatabase(ids, clock);
-  const settings = new InMemoryAccountingSettingsReader(db);
+  const settings = new InMemoryAccountingSettingsRepository(db);
   const deps: AccountingDeps = {
     accounts: new InMemoryAccountRepository(db),
     journals: new InMemoryJournalRepository(db),
@@ -97,7 +97,8 @@ export function createInMemoryAccounting(
 }
 
 export interface SupabaseAccountingOptions {
-  readonly supabase: SupabaseClient;
+  /** A supabase-js client (RLS client for apps, service-role client for the worker) or a fake. */
+  readonly supabase: AccountingClient;
   readonly entitlements: EntitlementService;
   readonly clock?: Clock;
   readonly ids?: IdGenerator;
@@ -110,7 +111,7 @@ export interface SupabaseAccountingOptions {
 
 /** Dependencies backed by Supabase (RLS client for apps, service-role client for the event worker and jobs). */
 export function createSupabaseAccountingDeps(options: SupabaseAccountingOptions): AccountingDeps {
-  const settings = new SupabaseAccountingSettingsReader(options.supabase);
+  const settings = new SupabaseAccountingSettingsRepository(options.supabase);
   return {
     accounts: new SupabaseAccountRepository(options.supabase),
     journals: new SupabaseJournalRepository(options.supabase),

@@ -120,7 +120,7 @@ describe('accounting event handlers', () => {
     expect(kit.bus.ofName('JournalPosted')).toHaveLength(1);
   });
 
-  it('reverses the invoice journal when the invoice is voided, and tolerates missing or already reversed journals', async () => {
+  it('reverses the invoice journal when the invoice is voided, once, and retries until the invoice is posted', async () => {
     await publish(InvoiceIssued, { ...invoice, organizationId: kit.organizationId });
     const voided: Input<typeof InvoiceVoided> = {
       organizationId: kit.organizationId,
@@ -144,11 +144,15 @@ describe('accounting event handlers', () => {
     ]);
     const again = await publish(InvoiceVoided, voided);
     expect(again.allSucceeded).toBe(true);
-    const unknown = await publish(InvoiceVoided, { ...voided, invoiceId: uuid(77) });
-    expect(unknown.allSucceeded).toBe(true);
+    expect(kit.db.journalsOf(kit.organizationId)).toHaveLength(2);
+    // Delivered before its InvoiceIssued: the handler fails so the worker retries it later.
+    const early = await publish(InvoiceVoided, { ...voided, invoiceId: uuid(77) });
     expect(
-      kit.logger.records.some((r) => r.message === 'voided invoice had no journal to reverse'),
-    ).toBe(true);
+      early.outcomes.find((o) => o.handlerName === 'accounting.onInvoiceVoided'),
+    ).toMatchObject({
+      status: 'failed',
+      errorCode: 'ACCT_JOURNAL_NOT_FOUND',
+    });
   });
 
   it('posts receipts, credit notes, fees, refunds, stock, bills, expenses and rewards', async () => {

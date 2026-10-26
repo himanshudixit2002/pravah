@@ -36,7 +36,7 @@ export async function reverseJournal(
   const settings = await deps.settings.get(organizationId);
   if (!settings.ok) return settings;
   const date = input.journalDate ?? toIsoDate(actor.clock.now(), settings.value.timeZone);
-  const reversal = original.reversal({
+  const reversal = original.reverse({
     id: deps.ids.next<'JournalId'>(),
     journalDate: date,
     reason: input.reason,
@@ -52,7 +52,12 @@ export async function reverseJournal(
     actor,
   );
   if (!resolved.ok) return resolved;
-  const done = await deps.journals.reverse(original, reversal.value, resolved.value.options);
+  const done = await deps.journals.reverse({
+    original,
+    reversal: reversal.value,
+    reason: input.reason,
+    posting: resolved.value.options,
+  });
   if (!done.ok) return done;
   await publishPosted(deps, done.value.reversal, actor);
   return ok(done.value);

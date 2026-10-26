@@ -1,4 +1,4 @@
-import { unwrapOrThrow } from '@pravah/kernel';
+import { asId, unwrapOrThrow } from '@pravah/kernel';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { credit, debit } from '../domain/journal-line';
 import {
@@ -272,14 +272,14 @@ describe('statements, matching and reconciliation', () => {
     expect(rentMatch.journal).toMatchObject({
       journalDate: '2026-04-03',
       sourceType: 'bank_statement',
-      sourceId: rent.id,
+      sourceId: `${rent.id}:${rentMatch.journal?.id ?? ''}`,
       status: 'posted',
     });
     expect(
       rentMatch.journal?.lines.map((l) => [l.accountId, l.debit.amount, l.credit.amount]),
     ).toEqual([
       [kit.account('expense_rent').id, '1000000', '0'],
-      [kit.db.bankAccounts.get(bankId as never)?.accountId, '0', '1000000'],
+      [kit.db.bankAccounts.get(asId<'BankAccountId'>(bankId))?.accountId, '0', '1000000'],
     ]);
     // Receipt categorised to sales flips the sides.
     const receiptMatch = unwrapOrThrow(
@@ -296,7 +296,7 @@ describe('statements, matching and reconciliation', () => {
     expect(receiptMatch.journal?.lines[0]).toMatchObject({ debit: inr(5_000) });
     expect(receiptMatch.journal?.narration).toBe('Counter sale');
     // Match the swiggy line to an existing journal, exclude the charges, then unmatch one.
-    const hdfcLedger = kit.db.bankAccounts.get(bankId as never)?.accountId;
+    const hdfcLedger = kit.db.bankAccounts.get(asId<'BankAccountId'>(bankId))?.accountId;
     if (!hdfcLedger) throw new Error('ledger');
     const posted = await kit.post({
       date: '2026-04-02',
@@ -472,7 +472,7 @@ describe('statements, matching and reconciliation', () => {
     expect(transfer.value.lines.map((l) => [l.accountId, l.debit.amount, l.credit.amount])).toEqual(
       [
         [petty.accountId, '200000', '0'],
-        [kit.db.bankAccounts.get(bankId as never)?.accountId, '0', '200000'],
+        [kit.db.bankAccounts.get(asId<'BankAccountId'>(bankId))?.accountId, '0', '200000'],
       ],
     );
     const again = await kit.module.useCases.recordTransfer.execute(

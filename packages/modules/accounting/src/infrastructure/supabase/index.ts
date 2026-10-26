@@ -8,6 +8,16 @@ export {
   SupabaseFixedAssetRepository,
   SupabaseRecurringJournalRepository,
 } from './asset-repositories';
-export { SupabaseAccountingSettingsReader, SupabaseReportReadModel } from './report-read-model';
-export { RowShapeInvalid, mapSupabaseError, type PostgrestErrorLike } from './client';
+export { SupabaseReportReadModel } from './report-read-model';
+export { SupabaseAccountingSettingsRepository } from './settings-repository';
+export {
+  RowShapeInvalid,
+  asClientLike,
+  mapSupabaseError,
+  type AccountingClient,
+  type PostgrestErrorLike,
+  type PostgrestResponse,
+  type SupabaseClientLike,
+} from './client';
+export { FakeSupabaseClient, type FakeCall, type FakeResponse } from './fake-client';
 export { outboxAppendedBySql } from './publisher';

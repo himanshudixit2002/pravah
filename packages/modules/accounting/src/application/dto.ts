@@ -4,9 +4,10 @@ import {
   type BankAccount,
   type BankStatementLine,
   type Reconciliation,
-  type ReconciliationRule,
   type StatementImport,
 } from '../domain/bank';
+import { type ReconciliationRule } from '../domain/reconciliation-rule';
+import { type AccountingSettings } from '../domain/settings';
 import { type Budget, budgetTotal } from '../domain/budget';
 import { type FixedAsset, type ScheduleEntry } from '../domain/fixed-asset';
 import { type Journal } from '../domain/journal';
@@ -32,6 +33,7 @@ import {
 } from '../contracts/journals';
 import { type FiscalYearDto, type PeriodDto } from '../contracts/periods';
 import { type LedgerEntryDto, type ReportSectionDto } from '../contracts/reports';
+import { type AccountingSettingsDto } from '../contracts/settings';
 
 export const toMoneyDto = (m: Money): MoneyDto => ({
   amount: m.amount.toString(),
@@ -199,6 +201,8 @@ export function toStatementLineDto(l: BankStatementLine): StatementLineDto {
     matchedJournalId: l.matchedJournalId,
     matchedPaymentId: l.matchedPaymentId,
     categoryAccountId: l.categoryAccountId,
+    partyType: l.partyType,
+    partyId: l.partyId,
     fingerprint: l.fingerprint,
   };
 }
@@ -221,8 +225,12 @@ export function toRuleDto(r: ReconciliationRule): ReconciliationRuleDto {
     bankAccountId: r.bankAccountId,
     pattern: r.pattern,
     matchType: r.matchType,
+    amount: r.amount === null ? null : toMoneyDto(r.amount),
+    amountTolerance: toMoneyDto(r.amountTolerance),
+    direction: r.direction,
     accountId: r.accountId,
     partyType: r.partyType,
+    partyId: r.partyId,
     priority: r.priority,
     isActive: r.isActive,
     version: r.version,
@@ -339,5 +347,22 @@ export function partyEntryDto(e: PartyEntry, runningBalance: Money) {
     debit: toMoneyDto(e.debit),
     credit: toMoneyDto(e.credit),
     runningBalance: toMoneyDto(runningBalance),
+  };
+}
+
+export function toSettingsDto(
+  organizationId: string,
+  s: AccountingSettings,
+): AccountingSettingsDto {
+  return {
+    organizationId,
+    organizationName: s.organizationName,
+    fiscalYearStartMonth: s.fiscalYearStartMonth,
+    currency: s.currency,
+    timeZone: s.timeZone,
+    businessType: s.businessType,
+    requireJournalApproval: s.requireJournalApproval,
+    loyaltyPointValue: toMoneyDto(s.loyaltyPointValue),
+    policyVersion: s.policyVersion,
   };
 }

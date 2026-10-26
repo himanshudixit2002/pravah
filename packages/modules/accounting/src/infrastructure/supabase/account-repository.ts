@@ -1,10 +1,17 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
 import { z } from 'zod';
 import { type Account } from '../../domain/account';
 import { type AccountId } from '../../domain/ids';
 import { type AccountRepository, type NewAccountRecord } from '../../domain/ports';
-import { exactlyOne, many, one, required } from './client';
+import {
+  asClientLike,
+  exactlyOne,
+  many,
+  one,
+  required,
+  type AccountingClient,
+  type SupabaseClientLike,
+} from './client';
 import { AccountRowSchema, toAccount, toAccountInsert } from './rows';
 
 const TABLE = 'accounts';
@@ -13,8 +20,16 @@ const InitializeResultSchema = z.object({
   accounts: z.array(AccountRowSchema),
 });
 
+/**
+ * Chart of accounts. Custom accounts are inserted and edited through RLS (`ledger.post`, with the
+ * `accounts_guard` trigger protecting roles and types); templates go through `acct_initialize_chart`.
+ */
 export class SupabaseAccountRepository implements AccountRepository {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly supabase: SupabaseClientLike;
+
+  constructor(client: AccountingClient) {
+    this.supabase = asClientLike(client);
+  }
 
   async findById(organizationId: OrganizationId, id: AccountId): AsyncResult<Account | null> {
     const row = await one(
