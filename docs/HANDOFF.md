@@ -2,7 +2,7 @@
 
 You are continuing an existing, half-built project. Read this whole file before you change anything, then keep `docs/PROGRESS.md` up to date after every item. If your context fills up or your session restarts, re-read this file and `docs/PROGRESS.md` and continue from the first unfinished item.
 
-Repository root: `/Users/himanshudixit/Desktop/pravah`. Run every command from there.
+Repository root: `/Users/himanshudixit/Developer/Products/pravah`. Run every command from there.
 
 ## 1. What you are building
 
@@ -49,7 +49,7 @@ Monorepo layout:
 Docker runs through Colima. Start everything like this:
 
 ```bash
-cd /Users/himanshudixit/Desktop/pravah
+cd /Users/himanshudixit/Developer/Products/pravah
 colima status || colima start --cpu 4 --memory 6 --disk 40
 pnpm install
 pnpm db:start
