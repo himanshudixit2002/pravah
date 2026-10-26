@@ -63,7 +63,7 @@ Status values: done, in progress, not started, blocked.
 - 76b1647: organizations, audit, identity-access and notifications no longer re-export Vitest contract suites from `src/index.ts`; they ship through test-only `@pravah/<module>/testing` entries (ADR-0085), guarded by an entry-points test.
 - 32cc713: `scripts/db-test.sh` fails when pgTAP reports a stale plan or prints no plan line.
 
-- Security (in progress): Supabase's default privileges grant every new `public` function and table to anon and authenticated, so functions revoked only from `public` stayed callable with the anon key (for example `org_set_plan_code`, `identity_finalize_deletion`, `notifications_enqueue`). The pgTAP harness now reproduces those default privileges (`supabase/test-harness/auth-stub.sql`), which fails seven finished modules (identity-access, organizations, billing-plans, notifications, customers, catalog, inventory); a fix agent is revoking by name with grant-matrix tests and adding `scripts/audit-grants.sh`.
+- Security: Supabase's default privileges grant every new `public` function and table to anon and authenticated, so functions revoked only from `public` stayed callable with the anon key. 73f8107 makes the pgTAP harness reproduce those default privileges; 4f44b8f revokes by name in identity-access, organizations, billing-plans, notifications, customers, catalog and inventory (grant-matrix tests in each) and adds `scripts/audit-grants.sh`. Still in progress: the foundation migration and the audit module's tables; every module still being built must set grants by name (their agents know).
 
 ## Blocked
 
