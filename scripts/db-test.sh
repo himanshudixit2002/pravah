@@ -55,6 +55,9 @@ for t in $TESTS; do
   OUT=$(docker exec -i -e PGOPTIONS="-c client_min_messages=warning" "$CONTAINER" psql -U postgres -d "$DB" -v ON_ERROR_STOP=1 -q -At < "$t" 2>&1) || STATUS=1
   echo "$OUT" | grep -E '^(ok|not ok|#|Bail|ERROR|LINE|DETAIL|HINT|psql:|[0-9]+\.\.[0-9]+)' || echo "$OUT"
   if echo "$OUT" | grep -qE '^not ok|ERROR|Bail out'; then STATUS=1; fi
+  # finish() reports a stale plan(n) or failures only as diagnostics, so treat them as failures too.
+  if echo "$OUT" | grep -qE '^# Looks like you (planned|failed|died)'; then STATUS=1; fi
+  if ! echo "$OUT" | grep -qE '^[0-9]+\.\.[0-9]+$'; then echo "no pgTAP plan line in $t"; STATUS=1; fi
 done
 if [[ $STATUS -eq 0 ]]; then echo "db-test: PASS ($MODULE)"; else echo "db-test: FAIL ($MODULE)"; fi
 exit $STATUS
