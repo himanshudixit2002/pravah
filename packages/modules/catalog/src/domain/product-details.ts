@@ -38,11 +38,16 @@ export function validateDescription(description: string | null): Result<string |
   return ok(value.length === 0 ? null : value);
 }
 
-/** Tags are lower-cased, trimmed, de-duplicated and kept in first-seen order. */
+/** The stored form of a tag: trimmed, lower-cased, inner whitespace collapsed ("Gift  Pack" -> "gift pack"). */
+export function normalizeTag(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Tags are normalised (`normalizeTag`), de-duplicated and kept in first-seen order. */
 export function validateTags(tags: readonly string[]): Result<string[]> {
   const out: string[] = [];
   for (const raw of tags) {
-    const tag = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+    const tag = normalizeTag(raw);
     if (tag.length === 0) continue;
     if (tag.length > CATALOG_LIMITS.maxTagLength || !TAG_PATTERN.test(tag)) {
       return invalid('tags', { tag: raw });

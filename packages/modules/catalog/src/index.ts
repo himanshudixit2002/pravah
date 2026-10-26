@@ -108,6 +108,7 @@ export {
 export {
   ATTRIBUTE_KEY_MAX_LENGTH,
   changedDetailFields,
+  normalizeTag,
   validateAttributes,
   validateDescription,
   validateDetails,

@@ -1,6 +1,11 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
-import { many, one } from './client';
+import {
+  asCatalogClientLike,
+  many,
+  one,
+  type CatalogClient,
+  type CatalogClientLike,
+} from './client';
 import { SearchHitRowSchema, SnapshotRowSchema, rowToSearchHit, rowToSnapshot } from './rows';
 import {
   type BarcodeLookup,
@@ -15,7 +20,11 @@ export const RPC_LOOKUP_BARCODE = 'catalog_lookup_barcode';
 
 /** Trigram search and barcode lookup through security-invoker SQL functions (RLS applies). */
 export class SupabaseProductSearch implements ProductSearch, BarcodeLookup {
-  constructor(private readonly client: SupabaseClient) {}
+  private readonly client: CatalogClientLike;
+
+  constructor(client: CatalogClient) {
+    this.client = asCatalogClientLike(client);
+  }
 
   async search(
     organizationId: OrganizationId,

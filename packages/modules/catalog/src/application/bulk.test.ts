@@ -200,6 +200,53 @@ describe('ImportProducts', () => {
       await kit.getProduct.execute({ productId: tiered.id }, kit.ownerA),
     );
     expect(unchanged.variants[0]?.pricing.mrp?.amount).toBe('60000');
+    // kept tiers are priced in the stored currency: a row switching currency cannot reuse them
+    const usd = [
+      `${HEADER},currency`,
+      'TIER-1,Tiered Tea,,product,pcs,,0902,5,,320,,,,active,USD',
+    ].join('\n');
+    const switched = unwrapOrThrow(
+      await kit.importProducts.execute({ content: usd, mode: 'commit' }, kit.ownerA),
+    );
+    expect(switched.rows[0]).toMatchObject({
+      action: 'error',
+      issues: [{ code: 'CATALOG_INVALID_PRICING' }],
+    });
+  });
+
+  it('keeps the default variant when the file lists another variant first', async () => {
+    const tee = await kit.seedProduct({
+      name: 'Cotton Tee',
+      hasVariants: true,
+      optionAxes: [{ name: 'Size', values: ['S', 'M'] }],
+      variants: [
+        {
+          sku: 'TEE-S',
+          options: { Size: 'S' },
+          isDefault: true,
+          pricing: { selling: { amount: '49900', currency: 'INR' } },
+        },
+        {
+          sku: 'TEE-M',
+          options: { Size: 'M' },
+          pricing: { selling: { amount: '49900', currency: 'INR' } },
+        },
+      ],
+    });
+    const csv = [
+      HEADER,
+      'TEE-M,Cotton Tee,TEE,product,pcs,,,12,,450,,,Size=M,active',
+      'TEE-S,Cotton Tee,TEE,product,pcs,,,12,,450,,,Size=S,active',
+    ].join('\n');
+    const committed = unwrapOrThrow(
+      await kit.importProducts.execute({ content: csv, mode: 'commit' }, kit.ownerA),
+    );
+    expect(committed).toMatchObject({ updates: 2, errors: 0 });
+    const dto = unwrapOrThrow(await kit.getProduct.execute({ productId: tee.id }, kit.ownerA));
+    expect(dto.variants.map((v) => [v.sku, v.isDefault, v.pricing.selling.amount])).toEqual([
+      ['TEE-S', true, '45000'],
+      ['TEE-M', false, '45000'],
+    ]);
   });
 
   it('rejects unsupported formats, oversized files and callers without permission', async () => {
@@ -359,6 +406,15 @@ describe('BulkEdit', () => {
     expect(noChange.outcomes[0]).toMatchObject({ status: 'skipped', reason: 'NO_CHANGE' });
     const empty = await kit.bulkEdit.execute({ productIds: [chai.id], patch: {} }, kit.ownerA);
     expect(!empty.ok && empty.error.code).toBe('CATALOG_EMPTY_PATCH');
+    // an invalid tag refuses the whole request (catalog_bulk_edit does the same) and changes nothing
+    const badTag = await kit.bulkEdit.execute(
+      { productIds: [chai.id], patch: { addTags: ['ok', 'bad!'], status: 'draft' } },
+      kit.ownerA,
+    );
+    expect(!badTag.ok && badTag.error.code).toBe('VALIDATION_FAILED');
+    expect(
+      unwrapOrThrow(await kit.getProduct.execute({ productId: chai.id }, kit.ownerA)),
+    ).toMatchObject({ status: 'active', version: 2 });
     const badCategory = await kit.bulkEdit.execute(
       { productIds: [chai.id], patch: { categoryId: '90000000-0000-4000-8000-000000000009' } },
       kit.ownerA,

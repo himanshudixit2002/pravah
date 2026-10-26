@@ -71,6 +71,16 @@ describe('validatePricing', () => {
     expect(
       validatePricing(aPricing({ wholesaleTiers: [{ minQuantity: 1.5, price: inr('95') }] })).ok,
     ).toBe(false);
+    // a quantity must survive the JSON round trip exactly, like the amounts
+    expect(
+      validatePricing(
+        aPricing({ wholesaleTiers: [{ minQuantity: Number.MAX_SAFE_INTEGER, price: inr('95') }] }),
+      ).ok,
+    ).toBe(true);
+    expect(
+      validatePricing(aPricing({ wholesaleTiers: [{ minQuantity: 2 ** 53, price: inr('95') }] }))
+        .ok,
+    ).toBe(false);
     expect(
       validatePricing(aPricing({ wholesaleTiers: [{ minQuantity: 0, price: inr('95') }] })).ok,
     ).toBe(false);

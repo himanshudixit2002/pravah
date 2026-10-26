@@ -1,6 +1,14 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { err, ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
-import { exactlyOne, many, mapSupabaseError, one, run } from './client';
+import {
+  asCatalogClientLike,
+  exactlyOne,
+  many,
+  mapSupabaseError,
+  one,
+  run,
+  type CatalogClient,
+  type CatalogClientLike,
+} from './client';
 import { COLLECTION_SELECT, CollectionRowSchema, collectionToJson, rowToCollection } from './rows';
 import { type Collection } from '../../domain/collection';
 import { CatalogErrors } from '../../domain/errors';
@@ -12,7 +20,11 @@ export const RPC_SAVE_COLLECTION = 'catalog_save_collection';
 
 /** Collection + items are written together by `catalog_save_collection`; reads embed the items. */
 export class SupabaseCollectionRepository implements CollectionRepository {
-  constructor(private readonly client: SupabaseClient) {}
+  private readonly client: CatalogClientLike;
+
+  constructor(client: CatalogClient) {
+    this.client = asCatalogClientLike(client);
+  }
 
   insert(collection: Collection): AsyncResult<Collection> {
     return this.persist(collection, null);

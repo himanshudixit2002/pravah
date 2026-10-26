@@ -4,7 +4,7 @@
 -- delete reassigns products), collections, import (preview vs commit, dedupe by SKU, foreign SKUs),
 -- bulk edit (price %, skips with reasons) and the read functions (list, search, barcode, snapshots).
 begin;
-select plan(250);
+select plan(284);
 
 -- -----------------------------------------------------------------------------
 -- Schema
@@ -497,7 +497,7 @@ select is((select count(*) from pg_proc p join pg_namespace n on n.oid = p.prona
   where n.nspname = 'public' and p.proname like 'catalog\_%' and has_function_privilege('authenticated', p.oid, 'execute')),
   12::bigint, 'members can execute the twelve catalog functions (each checks permissions inside)');
 select ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-  where n.nspname = 'app' and p.proname in ('catalog_write_variants', 'catalog_write_media', 'catalog_import_group', 'catalog_lock_category_tree')
+  where n.nspname = 'app' and p.proname in ('catalog_write_variants', 'catalog_write_media', 'catalog_import_group', 'catalog_lock_category_tree', 'catalog_check_variants')
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))),
   'internal write helpers are not executable by API roles');
 select tests.authenticate_as_anon();
@@ -579,6 +579,142 @@ select throws_like(format('select public.catalog_move_category(%L, %L, %L)', :'o
 select public.catalog_delete_category(:'org_c'::uuid, :'cc2'::uuid, null) as removed_c \gset
 select throws_like(format($i$ insert into public.product_categories (organization_id, parent_id, name, slug, path, depth) values (%L, %L, 'Orphan', 'orphan', 'x', 1) $i$, :'org_c', :'cc2'),
   'CATALOG_CATEGORY_NOT_FOUND:%', 'nothing can be created under a deleted category');
+
+-- -----------------------------------------------------------------------------
+-- RLS re-checks product.view: a member whose role lacks it (accountant) sees no catalog rows
+-- -----------------------------------------------------------------------------
+select tests.create_user('cat-accountant@example.com') as accountant_a \gset
+select tests.add_member(:'org_a'::uuid, :'accountant_a'::uuid, 'accountant');
+select tests.authenticate_as(:'accountant_a'::uuid);
+select is((select count(*) from public.products), 0::bigint, 'a member without product.view reads no products');
+select is((select count(*) from public.product_variants), 0::bigint, 'nor variants, so no costs or wholesale prices');
+select is((select count(*) from public.product_categories) + (select count(*) from public.product_media)
+  + (select count(*) from public.product_collections) + (select count(*) from public.product_collection_items), 0::bigint,
+  'nor categories, media, collections or collection items');
+select is(public.catalog_list_products(:'org_a'::uuid, '{}'::jsonb, 'newest', 10, null), '[]'::jsonb, 'the security-invoker read functions return nothing either');
+select tests.clear_auth();
+
+-- -----------------------------------------------------------------------------
+-- Variant structure (app.catalog_check_variants and the identity rules of the write helpers), the
+-- create idempotency lock, import parity with the TypeScript importer, barcode-first lookup and tags
+-- -----------------------------------------------------------------------------
+select gen_random_uuid() as kurta, gen_random_uuid() as kv1, gen_random_uuid() as kv2, gen_random_uuid() as mc1,
+       gen_random_uuid() as pm, gen_random_uuid() as vma, gen_random_uuid() as vmb, gen_random_uuid() as px, gen_random_uuid() as py \gset
+insert into public.product_media (id, product_id, organization_id, file_id, kind, is_primary) values (:'mc1'::uuid, :'pt1'::uuid, :'org_c'::uuid, gen_random_uuid(), 'image', true);
+select jsonb_build_object('id', :'kurta', 'organizationId', :'org_c', 'type', 'product', 'name', 'Kurta', 'slug', 'kurta', 'status', 'active', 'unit', 'pcs',
+  'hasVariants', true, 'optionAxes', '[{"name":"Size","values":["S","M"]},{"name":"Colour","values":["Red","Blue"]}]'::jsonb,
+  'variants', jsonb_build_array(
+    jsonb_build_object('id', :'kv1', 'name', 'S / Red', 'options', '{"Size":"S","Colour":"Red"}'::jsonb, 'sku', 'KURTA-S-R', 'currency', 'INR', 'sellingMinor', 99900, 'isDefault', true, 'isActive', true),
+    jsonb_build_object('id', :'kv2', 'name', 'M / Red', 'options', '{"Size":"M","Colour":"Red"}'::jsonb, 'sku', 'KURTA-M-R', 'currency', 'INR', 'sellingMinor', 99900, 'isDefault', false, 'isActive', true)),
+  'media', '[]'::jsonb) as kurta_json \gset
+select (hashtextextended('catalog.create_product:' || :'org_c' || ':c-form-1', 0) >> 32) & 4294967295 as idem_hi,
+       hashtextextended('catalog.create_product:' || :'org_c' || ':c-form-1', 0) & 4294967295 as idem_lo \gset
+
+select tests.authenticate_as(:'owner_c'::uuid);
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_set(:'kurta_json'::jsonb, '{variants,1,options}', '{"Size":"S","Colour":"Red"}')::text),
+  'CATALOG_DUPLICATE_VARIANT:%', 'two active variants with one option combination are refused');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_set(:'kurta_json'::jsonb, '{variants,1,options}', '{"Size":"M"}')::text),
+  'CATALOG_INVALID_OPTIONS:%', 'a variant must name a value of every axis');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_set(:'kurta_json'::jsonb, '{variants,1,options}', '{"Size":"XL","Colour":"Red"}')::text),
+  'CATALOG_INVALID_OPTIONS:%', 'a value must be on its axis');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', (:'kurta_json'::jsonb || '{"hasVariants":false,"optionAxes":[]}'::jsonb
+  || jsonb_build_object('variants', jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'sku', 'PLAIN-1', 'sellingMinor', 1, 'isDefault', true),
+                                                       jsonb_build_object('id', gen_random_uuid(), 'sku', 'PLAIN-2', 'sellingMinor', 1))))::text),
+  'CATALOG_INVALID_OPTIONS:%', 'a product without options has exactly one active variant');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_set(:'kurta_json'::jsonb, '{variants,1,id}', to_jsonb(:'kv1'::text))::text),
+  'CATALOG_DUPLICATE_VARIANT:%', 'one id twice in the payload is refused instead of collapsing two variants into one row');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', jsonb_set(:'kurta_json'::jsonb, '{variants,1,id}', to_jsonb(:'vs1'::text))::text),
+  'CATALOG_VARIANT_NOT_FOUND:%', 'the id of another product''s variant is refused instead of being dropped silently');
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', (:'kurta_json'::jsonb || jsonb_build_object('media',
+  jsonb_build_array(jsonb_build_object('id', :'mc1', 'fileId', gen_random_uuid(), 'kind', 'image', 'sortOrder', 0, 'isPrimary', true))))::text),
+  'CATALOG_INVALID_MEDIA:%', 'the id of another product''s media item is refused too');
+select tests.clear_auth();
+select ok(not exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and classid::bigint = :idem_hi and objid::bigint = :idem_lo),
+  'no create lock is held before the create');
+select tests.authenticate_as(:'owner_c'::uuid);
+select is((public.catalog_save_product(:'kurta_json'::jsonb, null, '{}', null, 'c-form-1') ->> 'id')::uuid, :'kurta'::uuid, 'a valid option product is saved');
+select tests.clear_auth();
+select ok(exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and granted and classid::bigint = :idem_hi and objid::bigint = :idem_lo),
+  'a keyed create holds its advisory lock until commit: a concurrent retry waits, then finds the stored key');
+select is((select product_id::text || '/' || sku from public.product_variants where id = :'vs1'::uuid), :'ps1' || '/SVC-2', 'the refused saves left the other product''s variant alone');
+
+-- import: options in the axis spelling, derived names, the default kept although another row comes first
+select tests.authenticate_as(:'owner_c'::uuid);
+select jsonb_build_array(jsonb_build_object('ref', 'KURTA', 'name', 'Kurta', 'type', 'product', 'unit', 'pcs', 'tags', '[]'::jsonb, 'taxRateBp', 0, 'cessBp', 0,
+  'isTaxInclusive', false, 'status', 'active', 'hasVariants', true, 'optionAxes', '[{"name":"size","values":["m","s","l"]},{"name":"colour","values":["red"]}]'::jsonb,
+  'variants', jsonb_build_array(
+    jsonb_build_object('rowNumber', 2, 'sku', 'KURTA-M-R', 'options', '{"size":"m","colour":"red"}'::jsonb, 'currency', 'INR', 'sellingMinor', 89900),
+    jsonb_build_object('rowNumber', 3, 'sku', 'KURTA-S-R', 'options', '{"size":"s","colour":"red"}'::jsonb, 'currency', 'INR', 'sellingMinor', 89900),
+    jsonb_build_object('rowNumber', 4, 'sku', 'KURTA-L-R', 'options', '{"size":"l","colour":"red"}'::jsonb, 'currency', 'INR', 'sellingMinor', 89900)))) as kurta_rows \gset
+select is((select jsonb_agg(r ->> 'action' order by (r ->> 'rowNumber')::int) from jsonb_array_elements(public.catalog_import(:'org_c'::uuid, :'kurta_rows'::jsonb, 'commit')) r),
+  '["update", "update", "create"]'::jsonb, 'a mixed-case file updates two variants and adds a third');
+select is((select option_axes from public.products where id = :'kurta'::uuid), '[{"name": "Size", "values": ["S", "M", "l"]}, {"name": "Colour", "values": ["Red", "Blue"]}]'::jsonb,
+  'axes keep their spelling and gain the new value');
+select is((select jsonb_object_agg(sku, jsonb_build_array(name, options, is_default)) from public.product_variants where product_id = :'kurta'::uuid and is_active),
+  jsonb_build_object('KURTA-S-R', jsonb_build_array('S / Red', '{"Size": "S", "Colour": "Red"}'::jsonb, true),
+                     'KURTA-M-R', jsonb_build_array('M / Red', '{"Size": "M", "Colour": "Red"}'::jsonb, false),
+                     'KURTA-L-R', jsonb_build_array('l / Red', '{"Size": "l", "Colour": "Red"}'::jsonb, false)),
+  'options are stored in the axis spelling, unnamed variants are named after them, and the default stays the default');
+select is((select jsonb_agg(r -> 'issues' -> 0 ->> 'code') from jsonb_array_elements(public.catalog_import(:'org_c'::uuid, jsonb_build_array(jsonb_build_object('ref', 'KURTA', 'name', 'Kurta',
+  'type', 'product', 'unit', 'pcs', 'tags', '[]'::jsonb, 'taxRateBp', 0, 'cessBp', 0, 'isTaxInclusive', false, 'status', 'active', 'hasVariants', true,
+  'optionAxes', '[{"name":"Size","values":["S"]},{"name":"Colour","values":["Red"]}]'::jsonb,
+  'variants', jsonb_build_array(jsonb_build_object('rowNumber', 2, 'sku', 'KURTA-S-R', 'options', '{"Size":"S","Colour":"Red"}'::jsonb, 'currency', 'INR', 'sellingMinor', 1),
+                                jsonb_build_object('rowNumber', 3, 'sku', 'KURTA-S-X', 'options', '{"Size":"S","Colour":"Red"}'::jsonb, 'currency', 'INR', 'sellingMinor', 1)))), 'commit')) r),
+  '["CATALOG_DUPLICATE_VARIANT", "CATALOG_DUPLICATE_VARIANT"]'::jsonb, 'an import cannot add a second variant with the same options');
+select is((select jsonb_agg(r -> 'issues' -> 0 ->> 'code') from jsonb_array_elements(public.catalog_import(:'org_c'::uuid, jsonb_build_array(jsonb_build_object('ref', 'KURTA', 'name', 'Kurta',
+  'type', 'product', 'unit', 'pcs', 'tags', '[]'::jsonb, 'taxRateBp', 0, 'cessBp', 0, 'isTaxInclusive', false, 'status', 'active', 'hasVariants', true,
+  'optionAxes', '[{"name":"Size","values":["M"]},{"name":"Colour","values":["Red"]},{"name":"Fit","values":["Slim"]}]'::jsonb,
+  'variants', jsonb_build_array(jsonb_build_object('rowNumber', 2, 'sku', 'KURTA-M-R', 'options', '{"Size":"M","Colour":"Red","Fit":"Slim"}'::jsonb, 'currency', 'INR', 'sellingMinor', 1)))), 'commit')) r),
+  '["CATALOG_INVALID_OPTIONS"]'::jsonb, 'a new axis is refused while kept variants have no value for it');
+select is((select count(*) from public.product_variants where product_id = :'kurta'::uuid and is_active and selling_minor = 89900), 3::bigint, 'the refused imports changed nothing');
+select is((public.catalog_import(:'org_c'::uuid, jsonb_set(:'tier_rows'::jsonb, '{0,variants,0,currency}', '"USD"'), 'commit') -> 0 -> 'issues' -> 0 ->> 'code'),
+  'CATALOG_INVALID_PRICING', 'a row that switches the currency cannot keep wholesale tiers priced in the old one');
+select is((select currency::text from public.product_variants where id = :'vt1'::uuid), 'INR', 'the tiered variant kept its currency');
+select tests.clear_auth();
+
+-- the default fallback picks the first row of the file, not the oldest variant (a product left with
+-- two variants and no options; its rows are a day old, the imported one is new)
+insert into public.products (id, organization_id, name, slug, status) values (:'pm'::uuid, :'org_c'::uuid, 'Mixed Pack', 'mixed-pack', 'active');
+insert into public.product_variants (id, product_id, organization_id, sku, selling_minor, is_default, created_at) values
+  (:'vma'::uuid, :'pm'::uuid, :'org_c'::uuid, 'MIX-A', 100, true, now() - interval '1 day'),
+  (:'vmb'::uuid, :'pm'::uuid, :'org_c'::uuid, 'MIX-B', 100, false, now() - interval '1 day');
+select tests.authenticate_as(:'owner_c'::uuid);
+select is((select jsonb_agg(r ->> 'action' order by (r ->> 'rowNumber')::int) from jsonb_array_elements(public.catalog_import(:'org_c'::uuid, jsonb_build_array(jsonb_build_object(
+  'ref', 'MIX', 'name', 'Mixed Pack', 'type', 'product', 'unit', 'pcs', 'tags', '[]'::jsonb, 'taxRateBp', 0, 'cessBp', 0, 'isTaxInclusive', false, 'status', 'active',
+  'hasVariants', true, 'optionAxes', '[{"name":"Size","values":["Small","Big"]}]'::jsonb,
+  'variants', jsonb_build_array(jsonb_build_object('rowNumber', 2, 'sku', 'MIX-NEW', 'options', '{"Size":"Small"}'::jsonb, 'currency', 'INR', 'sellingMinor', 100),
+                                jsonb_build_object('rowNumber', 3, 'sku', 'MIX-B', 'options', '{"Size":"Big"}'::jsonb, 'currency', 'INR', 'sellingMinor', 100)))), 'commit')) r),
+  '["create", "update"]'::jsonb, 'switching to options adds the new row and updates the known one');
+select is((select string_agg(sku || ':' || is_active || ':' || is_default, ',' order by sku) from public.product_variants where product_id = :'pm'::uuid),
+  'MIX-A:false:false,MIX-B:true:false,MIX-NEW:true:true', 'the retired default hands over to the first row of the file, as in the TypeScript importer');
+select tests.clear_auth();
+
+-- GST codes match the type on every write path, not only in TypeScript and bulk edit
+select throws_ok(format($i$ insert into public.products (organization_id, type, name, slug, hsn_sac) values (%L, 'service', 'Tea service', 'tea-service', '0902') $i$, :'org_c'),
+  '23514', null, 'a service cannot carry a goods HSN code, even inserted directly');
+select tests.authenticate_as(:'owner_c'::uuid);
+select throws_like(format('select public.catalog_save_product(%L::jsonb)', (:'kurta_json'::jsonb || jsonb_build_object('id', gen_random_uuid(), 'slug', 'sac-kurta', 'hsnSac', '998714',
+  'variants', jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'name', 'S / Red', 'options', '{"Size":"S","Colour":"Red"}'::jsonb, 'sku', 'SAC-KURTA', 'sellingMinor', 1, 'isDefault', true))))::text),
+  'CATALOG_INVALID_TAX:%', 'catalog_save_product refuses a SAC code on goods with the catalog code');
+select tests.clear_auth();
+
+-- tiers keep exact quantities; barcodes win over look-alike SKUs; bulk tags are normalised
+select throws_ok(format($i$ insert into public.product_variants (product_id, organization_id, sku, selling_minor, wholesale_tiers) values (%L, %L, 'TIER-Q', 50, '[{"minQty": 9007199254740992, "priceMinor": 40}]') $i$, :'pt1', :'org_c'),
+  '23514', null, 'tier quantities stay exact as JSON numbers');
+insert into public.products (id, organization_id, name, slug, status, created_at) values
+  (:'px'::uuid, :'org_c'::uuid, 'Numbered Notebook', 'numbered-notebook', 'active', now() - interval '1 day'),
+  (:'py'::uuid, :'org_c'::uuid, 'Ball Pen', 'ball-pen', 'active', now());
+insert into public.product_variants (product_id, organization_id, sku, barcode, selling_minor, is_default, created_at) values
+  (:'px'::uuid, :'org_c'::uuid, '4006381333931', null, 100, true, now() - interval '1 day'),
+  (:'py'::uuid, :'org_c'::uuid, 'PEN-1', '4006381333931', 100, true, now());
+select tests.authenticate_as(:'owner_c'::uuid);
+select is((public.catalog_lookup_barcode(:'org_c'::uuid, '4006381333931') ->> 'productId')::uuid, :'py'::uuid, 'a scanned code matches a barcode before an older look-alike SKU');
+select is((public.catalog_lookup_barcode(:'org_c'::uuid, 'pen-1') ->> 'productId')::uuid, :'py'::uuid, 'a SKU still matches when no barcode does');
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'ps1'::uuid], '{"addTags":[" Gift  Pack "]}'::jsonb) -> 0 ->> 'status'), 'updated', 'a tag with odd spacing is added');
+select is((select tags from public.products where id = :'ps1'::uuid), array['gift pack'], 'tags are stored normalised, like validateTags');
+select is((public.catalog_bulk_edit(:'org_c'::uuid, array[:'ps1'::uuid], '{"removeTags":["GIFT   pack"]}'::jsonb) -> 0 ->> 'status'), 'updated', 'a removal matches the stored form');
+select is((select tags from public.products where id = :'ps1'::uuid), '{}'::text[], 'the tag is gone');
+select tests.clear_auth();
 
 select * from finish();
 rollback;

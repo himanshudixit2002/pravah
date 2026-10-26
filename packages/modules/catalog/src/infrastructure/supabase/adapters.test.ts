@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import {
   Money,
   SequentialIdGenerator,
@@ -9,7 +9,12 @@ import {
 import { WELL_KNOWN } from '@pravah/testing';
 import { describe, expect, it } from 'vitest';
 import { SupabaseCategoryRepository } from './category-repository';
-import { mapSupabaseError } from './client';
+import {
+  asCatalogClientLike,
+  mapSupabaseError,
+  type CatalogClientLike,
+  type CatalogFilterBuilder,
+} from './client';
 import { SupabaseCollectionRepository } from './collection-repository';
 import { PRODUCTS_TABLE, SupabaseProductRepository } from './product-repository';
 import {
@@ -48,48 +53,56 @@ interface Response {
   error?: { message: string; code?: string; details?: string } | null;
 }
 
-/** Minimal thenable stand-in for PostgREST builders: records the chain, answers from a script. */
-function fakeClient(respond: (call: Call) => Response): { client: SupabaseClient; calls: Call[] } {
+/**
+ * Minimal stand-in for the PostgREST builders: records the chain, answers from a script. It is a
+ * plain `CatalogClientLike`, so no cast is needed to hand it to the adapters.
+ */
+function fakeClient(respond: (call: Call) => Response): {
+  client: CatalogClientLike;
+  calls: Call[];
+} {
   const calls: Call[] = [];
-  const builder = (call: Call) => {
-    const chain: Record<string, unknown> = {
-      then(resolve: (value: Response) => unknown) {
-        return Promise.resolve(respond(call)).then(resolve);
-      },
-    };
-    for (const op of [
-      'select',
-      'insert',
-      'update',
-      'eq',
-      'neq',
-      'in',
-      'is',
-      'or',
-      'order',
-      'limit',
-      'maybeSingle',
-    ]) {
-      chain[op] = (...args: unknown[]) => {
+  const builder = (call: Call): CatalogFilterBuilder => {
+    const step =
+      (op: string) =>
+      (...args: unknown[]): CatalogFilterBuilder => {
         call.ops.push({ op, args });
         return chain;
       };
-    }
+    const chain: CatalogFilterBuilder = {
+      select: step('select'),
+      eq: step('eq'),
+      neq: step('neq'),
+      in: step('in'),
+      is: step('is'),
+      or: step('or'),
+      order: step('order'),
+      limit: step('limit'),
+      maybeSingle: step('maybeSingle'),
+      then: (onFulfilled, onRejected) =>
+        Promise.resolve(respond(call)).then(onFulfilled, onRejected),
+    };
     return chain;
   };
-  const client = {
-    from: (table: string) => {
+  const client: CatalogClientLike = {
+    from: (table) => {
       const call: Call = { kind: 'from', target: table, ops: [] };
       calls.push(call);
-      return builder(call);
+      const start =
+        (op: string) =>
+        (...args: unknown[]): CatalogFilterBuilder => {
+          call.ops.push({ op, args });
+          return builder(call);
+        };
+      return { select: start('select'), insert: start('insert'), update: start('update') };
     },
-    rpc: (fn: string, args: unknown) => {
+    rpc: (fn, args) => {
       const call: Call = { kind: 'rpc', target: fn, args, ops: [] };
       calls.push(call);
       return builder(call);
     },
   };
-  return { client: client as unknown as SupabaseClient, calls };
+  return { client, calls };
 }
 
 /** A product row as PostgREST would return it, built from a domain fixture. */
@@ -828,8 +841,24 @@ describe('real supabase-js client', () => {
     const real = createClient('http://127.0.0.1:54321', 'anon-key', {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    expect(typeof real.from(PRODUCTS_TABLE).select('*').eq('id', ORG).maybeSingle).toBe('function');
-    expect(typeof real.rpc('catalog_search', {}).then).toBe('function');
+    // every step the adapters chain exists on the real builders (nothing is sent until awaited)
+    const like = asCatalogClientLike(real);
+    const table = like.from(PRODUCTS_TABLE);
+    for (const start of [table.select('*'), table.insert({}), table.update({})]) {
+      expect(typeof start.then).toBe('function');
+    }
+    const chain = table
+      .select('*')
+      .eq('organization_id', ORG)
+      .neq('id', ORG)
+      .in('id', [ORG])
+      .is('deleted_at', null)
+      .or('visible_from.is.null')
+      .order('name')
+      .limit(1);
+    expect(typeof chain.then).toBe('function');
+    expect(typeof chain.maybeSingle().then).toBe('function');
+    expect(typeof like.rpc('catalog_search', {}).then).toBe('function');
     const module = createSupabaseCatalog({
       client: real,
       ids: new SequentialIdGenerator(),

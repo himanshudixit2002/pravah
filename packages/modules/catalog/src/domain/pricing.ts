@@ -74,7 +74,8 @@ export function validatePricing(input: Pricing): Result<Pricing> {
   }
   let previous = 0;
   for (const tier of input.wholesaleTiers) {
-    if (!Number.isInteger(tier.minQuantity) || tier.minQuantity <= previous) {
+    // safe integers only: quantities travel as JSON numbers too (app.catalog_tiers_valid agrees)
+    if (!Number.isSafeInteger(tier.minQuantity) || tier.minQuantity <= previous) {
       return err(
         CatalogErrors.InvalidPricing({
           reason: 'tiers must have increasing whole quantities',

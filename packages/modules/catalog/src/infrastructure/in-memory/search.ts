@@ -69,23 +69,30 @@ export class InMemoryProductSearch implements ProductSearch, BarcodeLookup {
     return Promise.resolve(ok(hits.slice(0, options.limit)));
   }
 
+  /**
+   * A scanned code is first a barcode, then a SKU: barcodes and SKUs are unique per organization
+   * each, but one variant's barcode may equal another's SKU, and the scanner reads barcodes.
+   */
   lookup(organizationId: OrganizationId, code: string): AsyncResult<ProductSnapshot | null> {
     const barcode = code.trim();
     const sku = normalizeSku(code);
     if (barcode.length === 0) return Promise.resolve(ok(null));
+    const live = this.db.productsOf(organizationId).filter((p) => p.status === 'active');
+    const find = (matches: (v: VariantProps) => boolean) => {
+      for (const props of live) {
+        const variant = props.variants.find((v) => v.isActive && matches(v));
+        if (variant !== undefined) return { props, variant };
+      }
+      return null;
+    };
+    const hit =
+      find((v) => v.barcode === barcode) ?? (sku === null ? null : find((v) => v.sku === sku));
+    if (hit === null) return Promise.resolve(ok(null));
     const byId = new Map(this.db.categoriesOf(organizationId).map((c) => [c.id as string, c]));
-    for (const props of this.db.productsOf(organizationId)) {
-      if (props.status !== 'active') continue;
-      const variant = props.variants.find(
-        (v) => v.isActive && (v.barcode === barcode || (sku !== null && v.sku === sku)),
-      );
-      if (variant === undefined) continue;
-      const snapshot = Product.rehydrate(props).snapshotFor(
-        variant.id,
-        categoryNamePath(props.categoryId, byId),
-      );
-      return Promise.resolve(ok(snapshot.ok ? snapshot.value : null));
-    }
-    return Promise.resolve(ok(null));
+    const snapshot = Product.rehydrate(hit.props).snapshotFor(
+      hit.variant.id,
+      categoryNamePath(hit.props.categoryId, byId),
+    );
+    return Promise.resolve(ok(snapshot.ok ? snapshot.value : null));
   }
 }

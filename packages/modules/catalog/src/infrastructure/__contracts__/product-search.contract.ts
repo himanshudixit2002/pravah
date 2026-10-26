@@ -124,4 +124,33 @@ export const productSearchContract: ContractSuite<ProductSearchFixture> = (facto
     expect(unwrapOrThrow(await f.barcodes.lookup(f.organizationId, ''))).toBeNull();
     expect(unwrapOrThrow(await f.barcodes.lookup(f.organizationId, 'nope'))).toBeNull();
   });
+
+  it('prefers a barcode match over another variant whose SKU is the same code', async () => {
+    const f = await factory();
+    const code = '4006381333931';
+    const make = (name: string, slug: string, sku: string, barcode: string | null) =>
+      unwrapOrThrow(
+        Product.create({
+          id: f.ids.next<'ProductId'>(),
+          organizationId: f.organizationId,
+          details: aDetails({ name, slug }),
+          status: 'active',
+          hasVariants: false,
+          optionAxes: [],
+          variants: [aVariantDraft({ sku, barcode })],
+          media: [],
+          newVariantId: () => f.ids.next<'VariantId'>(),
+          newMediaId: () => f.ids.next(),
+          actorId: WELL_KNOWN.ownerA,
+          now: NOW,
+        }),
+      );
+    // the SKU look-alike is stored first, so a "first match wins" scan would return it
+    await f.products.insert(make('Numbered Notebook', 'notebook', code, null));
+    await f.products.insert(make('Ball Pen', 'ball-pen', 'PEN-1', code));
+    const scanned = unwrapOrThrow(await f.barcodes.lookup(f.organizationId, code));
+    expect(scanned?.props).toMatchObject({ name: 'Ball Pen', barcode: code });
+    const bySku = unwrapOrThrow(await f.barcodes.lookup(f.organizationId, 'pen-1'));
+    expect(bySku?.props.name).toBe('Ball Pen');
+  });
 };

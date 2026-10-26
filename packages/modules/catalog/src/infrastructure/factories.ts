@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { InMemoryEventBus, type EventPublisher } from '@pravah/events';
 import {
   CryptoIdGenerator,
@@ -22,6 +21,7 @@ import {
   SupabaseCollectionRepository,
   SupabaseProductRepository,
   SupabaseProductSearch,
+  type CatalogClient,
 } from './supabase';
 import { type CatalogDeps } from '../application/deps';
 import { createCatalogModule, type CatalogModule } from '../application/module';
@@ -67,7 +67,8 @@ export function createInMemoryCatalog(options: InMemoryCatalogOptions = {}): InM
 }
 
 export interface SupabaseCatalogOptions {
-  readonly client: SupabaseClient;
+  /** A supabase-js client (the RLS client of the signed-in member) or any `CatalogClientLike`. */
+  readonly client: CatalogClient;
   readonly ids: IdGenerator;
   readonly entitlements: EntitlementService;
   /** The files module's adapter once wired; defaults to trusting ids. */

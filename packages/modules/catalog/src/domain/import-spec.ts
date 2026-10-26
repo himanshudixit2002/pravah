@@ -6,7 +6,7 @@ import {
   parseDecimal,
   type UnitCode,
 } from '@pravah/kernel';
-import { type Pricing } from './pricing';
+import { MAX_PRICE_MINOR_UNITS, type Pricing } from './pricing';
 import { validateTags } from './product-details';
 import { isValidHsnSac, type TaxProfile } from './tax';
 import {
@@ -20,7 +20,9 @@ import {
 } from './types';
 import {
   normalizeBarcode,
+  normalizeOptions,
   normalizeSku,
+  optionsKey,
   validateOptionAxes,
   type OptionAxis,
   type VariantOptions,
@@ -253,6 +255,16 @@ export function parseImportRecord(
   if (selling?.isNegative() || mrp?.isNegative() || cost?.isNegative()) {
     fail('selling_price', 'INVALID_PRICING', 'prices cannot be negative');
   }
+  // the preview reports what validatePricing (and the SQL check) would refuse at commit
+  for (const [column, price] of [
+    ['mrp', mrp],
+    ['selling_price', selling],
+    ['cost_price', cost],
+  ] as const) {
+    if (price !== null && price.amount > MAX_PRICE_MINOR_UNITS) {
+      fail(column, 'INVALID_PRICING', `${column} is too large`);
+    }
+  }
   const tags = validateTags(cell(cells, 'tags').split(LIST_SEPARATOR));
   if (!tags.ok) fail('tags', 'INVALID_TAGS', 'tags are invalid');
   const trackInventory = parseBoolean(cell(cells, 'track_inventory'), true);
@@ -319,7 +331,9 @@ export function parseImportRecord(
 
 /**
  * Groups rows by `product_ref`, drops duplicate SKUs (first wins), derives option axes from the
- * options of each group and checks that multi-row groups describe real variants.
+ * options of each group and checks that multi-row groups describe real variants: every row names
+ * one value of every axis (stored in the axis spelling) and no two rows share a combination, so the
+ * preview reports what `buildVariants` and `app.catalog_check_variants` would refuse at commit.
  */
 export function groupImportRows(rows: readonly ImportRow[]): {
   groups: ImportProductGroup[];
@@ -403,9 +417,11 @@ export function groupImportRows(rows: readonly ImportRow[]): {
       }
       axes = validated.value;
     }
+    const shaped = hasVariants ? shapedRows(valid, axes, ref, issues) : valid;
+    if (shaped.length === 0) continue;
     groups.push({
       ref,
-      rowNumbers: valid.map((r) => r.rowNumber),
+      rowNumbers: shaped.map((r) => r.rowNumber),
       name: first.productName,
       type: first.type,
       unit: first.unit,
@@ -417,7 +433,7 @@ export function groupImportRows(rows: readonly ImportRow[]): {
       categoryId: null,
       hasVariants,
       optionAxes: axes,
-      variants: valid.map((row) => ({
+      variants: shaped.map((row) => ({
         rowNumber: row.rowNumber,
         sku: row.sku,
         barcode: row.barcode,
@@ -430,4 +446,43 @@ export function groupImportRows(rows: readonly ImportRow[]): {
     });
   }
   return { groups, issues };
+}
+
+/**
+ * The rows of an option group in the axis spelling; a row missing an axis, or repeating the
+ * combination of an earlier row (first wins, as for SKUs), is reported and dropped.
+ */
+function shapedRows(
+  rows: readonly ImportRow[],
+  axes: readonly OptionAxis[],
+  ref: string,
+  issues: ImportIssue[],
+): ImportRow[] {
+  const keys = new Set<string>();
+  const out: ImportRow[] = [];
+  for (const row of rows) {
+    const options = normalizeOptions(row.options, axes);
+    if (!options.ok) {
+      issues.push({
+        rowNumber: row.rowNumber,
+        column: 'options',
+        code: 'INVALID_OPTIONS',
+        message: `every row of product ${ref} needs one value of every option`,
+      });
+      continue;
+    }
+    const key = optionsKey(options.value, axes);
+    if (keys.has(key)) {
+      issues.push({
+        rowNumber: row.rowNumber,
+        column: 'options',
+        code: 'DUPLICATE_OPTIONS',
+        message: `another row of product ${ref} has the same options`,
+      });
+      continue;
+    }
+    keys.add(key);
+    out.push({ ...row, options: options.value });
+  }
+  return out;
 }

@@ -1,6 +1,14 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { CommonErrors, err, ok, type AsyncResult, type OrganizationId } from '@pravah/kernel';
-import { exactlyOne, many, mapSupabaseError, one, run } from './client';
+import {
+  asCatalogClientLike,
+  exactlyOne,
+  many,
+  mapSupabaseError,
+  one,
+  run,
+  type CatalogClient,
+  type CatalogClientLike,
+} from './client';
 import {
   CategoryRemovalRowSchema,
   CategoryRowSchema,
@@ -36,7 +44,11 @@ function toRow(category: Category): Record<string, unknown> {
 
 /** Single-row writes go through the table under RLS; subtree moves and deletes are SQL functions. */
 export class SupabaseCategoryRepository implements CategoryRepository {
-  constructor(private readonly client: SupabaseClient) {}
+  private readonly client: CatalogClientLike;
+
+  constructor(client: CatalogClient) {
+    this.client = asCatalogClientLike(client);
+  }
 
   async insert(category: Category): AsyncResult<Category> {
     const row = await exactlyOne(

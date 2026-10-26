@@ -8,7 +8,7 @@ import {
   type Pricing,
 } from './pricing';
 import { type MutationMeta, type Product } from './product';
-import { validateTags } from './product-details';
+import { normalizeTag, validateTags } from './product-details';
 import { eventForStatus } from './state-machine';
 import { validateTax, type TaxProfile } from './tax';
 import { type CategoryId, type ProductId } from './types';
@@ -105,7 +105,8 @@ export function applyBulkEdit(
   }
   let tags = current.tags;
   if ((patch.addTags?.length ?? 0) > 0 || (patch.removeTags?.length ?? 0) > 0) {
-    const removed = new Set((patch.removeTags ?? []).map((t) => t.trim().toLowerCase()));
+    // removals match the stored form, so " Gift  Pack " removes "gift pack"
+    const removed = new Set((patch.removeTags ?? []).map(normalizeTag));
     const merged = validateTags([
       ...current.tags.filter((t) => !removed.has(t)),
       ...(patch.addTags ?? []),

@@ -171,13 +171,14 @@ export class InMemoryImporter {
         trackInventory: v.trackInventory,
         reorderLevel: v.reorderLevel,
       }));
-    const incoming = group.variants.map((v) => {
+    const incoming = group.variants.map((v): VariantDraft => {
       const hit = hits.get(v.sku);
       if (hit === undefined) return draftOf(v, undefined);
-      // the CSV contract has no tier column: an updated variant keeps its wholesale tiers (and
-      // validatePricing refuses a new MRP below one of them, as the SQL check does)
+      // The CSV contract has no tier or default column, so an updated variant keeps both, as
+      // catalog_import_group does: validatePricing then refuses a new MRP below a kept tier (the
+      // SQL check does too), and the default variant stays the default whatever the row order.
       const pricing = { ...v.pricing, wholesaleTiers: hit.variant.pricing.wholesaleTiers };
-      return draftOf({ ...v, pricing }, hit.variant.id);
+      return { ...draftOf({ ...v, pricing }, hit.variant.id), isDefault: hit.variant.isDefault };
     });
     const failed = (error: DomainError) =>
       group.variants.map((v) => errorRow(v, error.code, error.message));

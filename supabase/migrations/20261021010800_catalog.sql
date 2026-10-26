@@ -16,8 +16,8 @@ language sql immutable as $$
 $$;
 
 -- Wholesale tiers are [{"minQty": 10, "priceMinor": 9500}]: at most ten, whole positive quantities in
--- strictly increasing order, whole non-negative prices that stay exact as JSON numbers (2^53 - 1),
--- the shape validatePricing enforces in TS.
+-- strictly increasing order, whole non-negative prices; quantities and prices stay exact as JSON
+-- numbers (2^53 - 1). The shape validatePricing enforces in TS.
 create or replace function app.catalog_tiers_valid(p_tiers jsonb) returns boolean
 language plpgsql immutable as $$
 declare
@@ -36,8 +36,8 @@ begin
     end if;
     v_qty := (v_tier ->> 'minQty')::numeric;
     v_price := (v_tier ->> 'priceMinor')::numeric;
-    if v_qty <> trunc(v_qty) or v_qty <= v_previous or v_price <> trunc(v_price) or v_price < 0
-       or v_price > 9007199254740991 then
+    if v_qty <> trunc(v_qty) or v_qty <= v_previous or v_qty > 9007199254740991
+       or v_price <> trunc(v_price) or v_price < 0 or v_price > 9007199254740991 then
       return false;
     end if;
     v_previous := v_qty;
@@ -52,6 +52,34 @@ language sql immutable as $$
     select 1
     from jsonb_array_elements(case when jsonb_typeof(p_tiers) = 'array' then p_tiers else '[]'::jsonb end) t(x)
     where case when jsonb_typeof(t.x -> 'priceMinor') = 'number' then (t.x ->> 'priceMinor')::numeric > p_mrp else false end)
+$$;
+
+-- normalizeOptions in SQL: maps option names and values onto the spelling of the axes, comparing
+-- trimmed and case-insensitively. Null when an axis has no value, a value is not on its axis or an
+-- option names no axis.
+create or replace function app.catalog_canonical_options(p_options jsonb, p_axes jsonb) returns jsonb
+language sql immutable as $$
+  select case
+    when jsonb_typeof(p_options) is distinct from 'object' or jsonb_typeof(p_axes) is distinct from 'array' then null
+    when (select count(*) from jsonb_object_keys(p_options)) <> jsonb_array_length(p_axes) then null
+    else (
+      select case when bool_or(c.value is null) then null else coalesce(jsonb_object_agg(c.name, c.value), '{}'::jsonb) end
+      from (
+        select a ->> 'name' as name,
+          (select v from jsonb_array_elements_text(case when jsonb_typeof(a -> 'values') = 'array' then a -> 'values' else '[]'::jsonb end) v
+           where lower(trim(v)) = (select lower(trim(e.value)) from jsonb_each_text(p_options) e
+                                   where lower(trim(e.key)) = lower(trim(a ->> 'name')) limit 1)
+           limit 1) as value
+        from jsonb_array_elements(p_axes) a
+      ) c)
+  end
+$$;
+
+-- "M / Red": the name variantNameFromOptions derives for a variant without one.
+create or replace function app.catalog_variant_name(p_options jsonb, p_axes jsonb) returns text
+language sql immutable as $$
+  select string_agg(coalesce(p_options ->> (t.a ->> 'name'), ''), ' / ' order by t.i)
+  from jsonb_array_elements(p_axes) with ordinality as t(a, i)
 $$;
 
 create table public.product_categories (
@@ -122,6 +150,11 @@ create table public.products (
   -- a product's category always belongs to the same organization
   constraint products_category_same_org_fkey foreign key (organization_id, category_id)
     references public.product_categories (organization_id, id) on delete set null (category_id),
+  -- GST codes by type, as validateTax checks them: goods carry an HSN code (4, 6 or 8 digits, never
+  -- chapter 99), services a SAC code (99 and four digits); every write path is held to it
+  constraint products_hsn_sac_matches_type check (hsn_sac is null
+    or (type = 'service' and hsn_sac ~ '^99[0-9]{4}$')
+    or (type = 'product' and hsn_sac ~ '^[0-9]{4}([0-9]{2}){0,2}$' and hsn_sac !~ '^99')),
   -- archived is the soft-deleted state: the plan limit and listings count live rows only
   constraint products_archived_consistent check ((status = 'archived') = (deleted_at is not null)),
   constraint products_published_requires_active check (not is_published or status = 'active'),
@@ -329,8 +362,10 @@ create trigger product_categories_guard_tree before insert or update on public.p
   for each row execute function app.catalog_guard_category_tree();
 
 -- -----------------------------------------------------------------------------
--- Row Level Security: members read, product.manage writes. Public reads of published products are
--- never served from these tables (marketplace builds its own read models).
+-- Row Level Security: product.view reads, product.manage writes, the same keys the use cases check
+-- (a member whose role lacks product.view, such as an accountant, sees no catalog rows or costs).
+-- Public reads of published products are never served from these tables (marketplace builds its
+-- own read models).
 -- -----------------------------------------------------------------------------
 alter table public.product_categories enable row level security;
 alter table public.products enable row level security;
@@ -340,37 +375,37 @@ alter table public.product_collections enable row level security;
 alter table public.product_collection_items enable row level security;
 
 create policy product_categories_select_members on public.product_categories for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy product_categories_write_managers on public.product_categories for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
 create policy products_select_members on public.products for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy products_write_managers on public.products for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
 create policy product_variants_select_members on public.product_variants for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy product_variants_write_managers on public.product_variants for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
 create policy product_media_select_members on public.product_media for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy product_media_write_managers on public.product_media for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
 create policy product_collections_select_members on public.product_collections for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy product_collections_write_managers on public.product_collections for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
 
 create policy product_collection_items_select_members on public.product_collection_items for select to authenticated
-  using (app.is_member(organization_id) or app.is_platform_admin());
+  using (app.has_permission(organization_id, 'product.view') or app.is_platform_admin());
 create policy product_collection_items_write_managers on public.product_collection_items for all to authenticated
   using (app.has_permission(organization_id, 'product.manage'))
   with check (app.has_permission(organization_id, 'product.manage'));
@@ -473,6 +508,7 @@ language sql immutable as $$
     when p_sqlstate = '23505' then 'CONFLICT'
     when p_sqlstate = '23514' and p_constraint like '%within_mrp%' then 'CATALOG_SELLING_ABOVE_MRP'
     when p_sqlstate = '23514' and (p_constraint like '%tiers%' or p_constraint like '%amounts_safe%') then 'CATALOG_INVALID_PRICING'
+    when p_sqlstate = '23514' and p_constraint like '%hsn_sac%' then 'CATALOG_INVALID_TAX'
     when p_sqlstate = '23514' then 'VALIDATION_FAILED'
     -- the composite same-organization foreign keys: a reference to another tenant's row is "not found"
     when p_sqlstate = '23503' and (p_constraint like '%category_same_org%' or p_constraint like '%parent_same_org%') then 'CATALOG_CATEGORY_NOT_FOUND'
@@ -483,12 +519,70 @@ language sql immutable as $$
   end
 $$;
 
+-- The structural rules buildVariants enforces, checked on the stored rows after every variant write
+-- (save and import), so no write path leaves a product the domain would refuse: active variants with
+-- exactly one default; without options exactly one variant and no option values; with options one to
+-- three axes (unique names, one to fifty unique values each), at most 100 active variants, each
+-- naming one value of every axis in the axis spelling, and no two with the same combination.
+create or replace function app.catalog_check_variants(p_product uuid) returns void
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_has_variants boolean;
+  v_axes jsonb;
+  v_active integer;
+begin
+  select has_variants, option_axes into v_has_variants, v_axes from public.products where id = p_product;
+  select count(*) into v_active from public.product_variants where product_id = p_product and is_active;
+  if v_active = 0 then
+    raise exception 'CATALOG_NO_VARIANTS: a product needs at least one active variant';
+  end if;
+  if (select count(*) from public.product_variants where product_id = p_product and is_active and is_default) <> 1 then
+    raise exception 'CATALOG_DEFAULT_VARIANT: exactly one active variant must be the default';
+  end if;
+  if not v_has_variants then
+    if v_active > 1 or exists (select 1 from public.product_variants where product_id = p_product and is_active and options <> '{}'::jsonb) then
+      raise exception 'CATALOG_INVALID_OPTIONS: a product without options has one variant and no option values';
+    end if;
+    return;
+  end if;
+  if jsonb_array_length(v_axes) not between 1 and 3
+     or (select count(distinct lower(trim(a ->> 'name'))) from jsonb_array_elements(v_axes) a) <> jsonb_array_length(v_axes)
+     or exists (
+       select 1 from jsonb_array_elements(v_axes) a
+       cross join lateral (select case when jsonb_typeof(a -> 'values') = 'array' then a -> 'values' else '[]'::jsonb end as vals) x
+       where coalesce(length(trim(a ->> 'name')), 0) not between 1 and 40
+          or jsonb_array_length(x.vals) not between 1 and 50
+          or (select count(distinct lower(trim(v))) from jsonb_array_elements_text(x.vals) v) <> jsonb_array_length(x.vals)
+          or exists (select 1 from jsonb_array_elements_text(x.vals) v where length(trim(v)) not between 1 and 60)) then
+    raise exception 'CATALOG_INVALID_OPTIONS: one to three option axes with unique names and one to fifty unique values';
+  end if;
+  if v_active > 100 then
+    raise exception 'CATALOG_TOO_MANY_VARIANTS: a product has at most 100 active variants';
+  end if;
+  if exists (select 1 from public.product_variants v where v.product_id = p_product and v.is_active
+             and app.catalog_canonical_options(v.options, v_axes) is distinct from v.options) then
+    raise exception 'CATALOG_INVALID_OPTIONS: every active variant needs one value of every option axis';
+  end if;
+  if exists (select 1 from public.product_variants v where v.product_id = p_product and v.is_active
+             group by v.options having count(*) > 1) then
+    raise exception 'CATALOG_DUPLICATE_VARIANT: two active variants have the same option values';
+  end if;
+end $$;
+
 -- Writes the variant rows of a product from the save payload: unique indexes are reset first so a
 -- swapped SKU or a moved default never trips them mid-way; rows missing from the payload retire.
+-- An id may appear once and must name a variant of this product (or a new one): a repeated id would
+-- collapse two variants into one row, and another product's id would be dropped without a trace.
 create or replace function app.catalog_write_variants(p_product uuid, p_org uuid, p_variants jsonb, p_actor uuid) returns void
 language plpgsql security definer set search_path = public as $$
-declare v jsonb;
+declare
+  v jsonb;
+  v_written integer;
 begin
+  if exists (select 1 from jsonb_array_elements(coalesce(p_variants, '[]'::jsonb)) x
+             where x ->> 'id' is not null group by x ->> 'id' having count(*) > 1) then
+    raise exception 'CATALOG_DUPLICATE_VARIANT: two variants of the payload share one id';
+  end if;
   update public.product_variants set sku = null, barcode = null, is_default = false where product_id = p_product;
   for v in select * from jsonb_array_elements(coalesce(p_variants, '[]'::jsonb)) loop
     insert into public.product_variants as pv (id, product_id, organization_id, name, options, sku, barcode, currency,
@@ -504,22 +598,28 @@ begin
       wholesale_tiers = excluded.wholesale_tiers, is_default = excluded.is_default, is_active = excluded.is_active,
       track_inventory = excluded.track_inventory, reorder_level_scaled = excluded.reorder_level_scaled, updated_by = p_actor
     where pv.product_id = p_product;
+    get diagnostics v_written = row_count;
+    if v_written = 0 then
+      raise exception 'CATALOG_VARIANT_NOT_FOUND: variant % belongs to another product', v ->> 'id';
+    end if;
   end loop;
   update public.product_variants set is_active = false, is_default = false
   where product_id = p_product and is_active
     and id <> all (coalesce(array(select (x ->> 'id')::uuid from jsonb_array_elements(coalesce(p_variants, '[]'::jsonb)) x), '{}'::uuid[]));
-  if not exists (select 1 from public.product_variants where product_id = p_product and is_active) then
-    raise exception 'CATALOG_NO_VARIANTS: a product needs at least one active variant';
-  end if;
-  if (select count(*) from public.product_variants where product_id = p_product and is_active and is_default) <> 1 then
-    raise exception 'CATALOG_DEFAULT_VARIANT: exactly one active variant must be the default';
-  end if;
+  perform app.catalog_check_variants(p_product);
 end $$;
 
+-- Media rows follow the same identity rules as variants: one entry per id, ids of this product only.
 create or replace function app.catalog_write_media(p_product uuid, p_org uuid, p_media jsonb, p_actor uuid) returns void
 language plpgsql security definer set search_path = public as $$
-declare m jsonb;
+declare
+  m jsonb;
+  v_written integer;
 begin
+  if exists (select 1 from jsonb_array_elements(coalesce(p_media, '[]'::jsonb)) x
+             where x ->> 'id' is not null group by x ->> 'id' having count(*) > 1) then
+    raise exception 'CATALOG_INVALID_MEDIA: two media items of the payload share one id';
+  end if;
   delete from public.product_media
   where product_id = p_product
     and id <> all (coalesce(array(select (x ->> 'id')::uuid from jsonb_array_elements(coalesce(p_media, '[]'::jsonb)) x), '{}'::uuid[]));
@@ -532,16 +632,20 @@ begin
       file_id = excluded.file_id, kind = excluded.kind, sort_order = excluded.sort_order, alt_text = excluded.alt_text,
       is_primary = excluded.is_primary, updated_by = p_actor
     where pm.product_id = p_product;
+    get diagnostics v_written = row_count;
+    if v_written = 0 then
+      raise exception 'CATALOG_INVALID_MEDIA: media item % belongs to another product', m ->> 'id';
+    end if;
   end loop;
 end $$;
 
 -- Helpers that read across tenants by id run only inside the catalog functions. The JSON builders
 -- stay executable by `authenticated` because the security-invoker read functions call them on rows
--- RLS already let through. The tier checks and the search vector keep the default PUBLIC execute:
--- they are pure and evaluated in constraints and the generated column for every writer.
+-- RLS already let through. The tier checks, the option helpers and the search vector keep the
+-- default PUBLIC execute: they are pure and evaluated in constraints and the generated column.
 revoke all on function app.catalog_require(uuid, text), app.catalog_is_anonymous(), app.catalog_free_product_slug(uuid, text),
   app.catalog_category_name_path(uuid), app.catalog_product_json(uuid), app.catalog_collection_json(uuid), app.catalog_snapshot_json(uuid),
-  app.catalog_write_variants(uuid, uuid, jsonb, uuid), app.catalog_write_media(uuid, uuid, jsonb, uuid),
+  app.catalog_check_variants(uuid), app.catalog_write_variants(uuid, uuid, jsonb, uuid), app.catalog_write_media(uuid, uuid, jsonb, uuid),
   app.catalog_lock_category_tree(uuid), app.catalog_guard_category_tree(), app.catalog_protect_publish_columns()
   from public, anon, authenticated;
 grant execute on function app.catalog_require(uuid, text), app.catalog_slugify(text), app.catalog_free_product_slug(uuid, text),
@@ -920,7 +1024,7 @@ revoke all on function public.catalog_save_collection(jsonb, integer) from publi
 grant execute on function public.catalog_save_collection(jsonb, integer) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- Read models (security invoker: RLS applies, product.view through the member policies).
+-- Read models (security invoker: RLS applies, so product.view is checked by the select policies).
 -- -----------------------------------------------------------------------------
 create or replace function public.catalog_list_products(
   p_org uuid,
@@ -1034,6 +1138,8 @@ end $$;
 revoke all on function public.catalog_search(uuid, text, integer, boolean) from public, anon;
 grant execute on function public.catalog_search(uuid, text, integer, boolean) to authenticated, service_role;
 
+-- A scanned code is a barcode first and a SKU second: each is unique per organization, but one
+-- variant's barcode may be another's SKU, and the POS scanner reads barcodes.
 create or replace function public.catalog_lookup_barcode(p_org uuid, p_code text) returns jsonb
 language sql stable security invoker set search_path = public as $$
   select app.catalog_snapshot_json(v.id)
@@ -1041,7 +1147,7 @@ language sql stable security invoker set search_path = public as $$
   join public.products p on p.id = v.product_id
   where v.organization_id = p_org and p.status = 'active' and v.is_active
     and (v.barcode = trim(p_code) or v.sku = upper(trim(p_code)))
-  order by v.created_at, v.id
+  order by case when v.barcode = trim(p_code) then 0 else 1 end, v.created_at, v.id
   limit 1
 $$;
 revoke all on function public.catalog_lookup_barcode(uuid, text) from public, anon;
@@ -1112,6 +1218,9 @@ declare
   v_has_variants boolean := coalesce((p_group ->> 'hasVariants')::boolean, false);
   v_status text := coalesce(p_group ->> 'status', 'active');
   v_tags text[] := coalesce(array(select jsonb_array_elements_text(coalesce(p_group -> 'tags', '[]'::jsonb))), '{}'::text[]);
+  v_axes jsonb;
+  v_options jsonb;
+  v_name text;
   v_constraint text;
 begin
   select coalesce(jsonb_object_agg(v.sku, jsonb_build_object('productId', v.product_id, 'variantId', v.id)), '{}'::jsonb) into v_hits
@@ -1140,25 +1249,38 @@ begin
       'productId', v_target, 'variantId', (v_hits -> (x ->> 'sku') ->> 'variantId')::uuid, 'issues', '[]'::jsonb)
       order by (x ->> 'rowNumber')::integer) from jsonb_array_elements(v_variants) x);
   end if;
+  -- Variants are written the way buildVariants writes them in TypeScript: options in the spelling of
+  -- the (merged) axes, unnamed option variants named after their options ("M / Red"), no name or
+  -- options without axes; app.catalog_check_variants then refuses what the domain would refuse
+  -- (a repeated combination, a variant missing a new axis, too many axes or variants).
   begin
     if v_target is null then
       v_target := gen_random_uuid();
+      v_axes := case when v_has_variants then coalesce(p_group -> 'optionAxes', '[]'::jsonb) else '[]'::jsonb end;
       insert into public.products (id, organization_id, type, name, slug, description, status, category_id, tags, hsn_sac, tax_rate_bp,
         cess_bp, is_tax_inclusive, unit, has_variants, option_axes, attributes, deleted_at, created_by, updated_by)
       values (v_target, p_org, coalesce(p_group ->> 'type', 'product'), p_group ->> 'name',
         app.catalog_free_product_slug(p_org, app.catalog_slugify(p_group ->> 'name')), p_group ->> 'description', v_status,
         (p_group ->> 'categoryId')::uuid, v_tags, p_group ->> 'hsnSac', coalesce((p_group ->> 'taxRateBp')::integer, 0),
         coalesce((p_group ->> 'cessBp')::integer, 0), coalesce((p_group ->> 'isTaxInclusive')::boolean, false),
-        coalesce(p_group ->> 'unit', 'pcs'), v_has_variants, coalesce(p_group -> 'optionAxes', '[]'::jsonb), '{}'::jsonb,
+        coalesce(p_group ->> 'unit', 'pcs'), v_has_variants, v_axes, '{}'::jsonb,
         case when v_status = 'archived' then now() else null end, p_actor, p_actor);
+      -- the first row is the default, like the first draft
       insert into public.product_variants (product_id, organization_id, name, options, sku, barcode, currency, mrp_minor, selling_minor,
         cost_minor, wholesale_tiers, is_default, is_active, track_inventory, reorder_level_scaled, created_by, updated_by)
-      select v_target, p_org, x ->> 'name', coalesce(x -> 'options', '{}'::jsonb), x ->> 'sku', x ->> 'barcode', coalesce(x ->> 'currency', 'INR'),
+      select v_target, p_org,
+        case when v_has_variants then coalesce(nullif(trim(x ->> 'name'), ''), app.catalog_variant_name(o.options, v_axes)) end,
+        o.options, x ->> 'sku', x ->> 'barcode', coalesce(x ->> 'currency', 'INR'),
         (x ->> 'mrpMinor')::bigint, (x ->> 'sellingMinor')::bigint, (x ->> 'costMinor')::bigint, coalesce(x -> 'wholesaleTiers', '[]'::jsonb),
         ord = 1, true, coalesce((x ->> 'trackInventory')::boolean, true), (x ->> 'reorderLevelScaled')::bigint, p_actor, p_actor
-      from jsonb_array_elements(v_variants) with ordinality as t(x, ord);
+      from jsonb_array_elements(v_variants) with ordinality as t(x, ord)
+      cross join lateral (select case when v_has_variants
+        then coalesce(app.catalog_canonical_options(coalesce(x -> 'options', '{}'::jsonb), v_axes), coalesce(x -> 'options', '{}'::jsonb))
+        else '{}'::jsonb end as options) o;
     else
       select * into v_product from public.products where id = v_target for update;
+      v_axes := case when v_has_variants
+        then app.catalog_merge_axes(v_product.option_axes, coalesce(p_group -> 'optionAxes', '[]'::jsonb)) else '[]'::jsonb end;
       perform set_config('app.catalog_publish', 'on', true);
       update public.products set
         type = coalesce(p_group ->> 'type', type),
@@ -1173,7 +1295,7 @@ begin
         is_tax_inclusive = coalesce((p_group ->> 'isTaxInclusive')::boolean, false),
         status = v_status,
         has_variants = v_has_variants,
-        option_axes = case when v_has_variants then app.catalog_merge_axes(option_axes, coalesce(p_group -> 'optionAxes', '[]'::jsonb)) else '[]'::jsonb end,
+        option_axes = v_axes,
         is_published = case when v_status = 'active' then is_published else false end,
         is_featured = case when v_status = 'active' then is_featured else false end,
         published_at = case when v_status = 'active' then published_at else null end,
@@ -1191,11 +1313,20 @@ begin
       end if;
       for v_row in select * from jsonb_array_elements(v_variants) loop
         v_hit := v_hits -> (v_row ->> 'sku');
+        v_options := case when v_has_variants
+          then coalesce(app.catalog_canonical_options(coalesce(v_row -> 'options', '{}'::jsonb), v_axes), coalesce(v_row -> 'options', '{}'::jsonb))
+          else '{}'::jsonb end;
+        v_name := case when v_has_variants then coalesce(nullif(trim(v_row ->> 'name'), ''), app.catalog_variant_name(v_options, v_axes)) end;
         if v_hit is not null then
-          -- the CSV contract has no wholesale tier column: an updated variant keeps its tiers (the
-          -- tier checks refuse a new MRP below one of them)
+          -- The CSV contract has no tier or default column: an updated variant keeps its wholesale tiers
+          -- (the tier checks refuse a new MRP below one of them) and its default flag. Kept tiers are
+          -- minor units of the stored currency, so a row that switches the currency cannot keep them.
+          if exists (select 1 from public.product_variants where id = (v_hit ->> 'variantId')::uuid
+                     and currency <> coalesce(v_row ->> 'currency', 'INR') and wholesale_tiers <> '[]'::jsonb) then
+            raise exception 'CATALOG_INVALID_PRICING: the wholesale tiers of % are priced in its current currency', v_row ->> 'sku';
+          end if;
           update public.product_variants set
-            name = v_row ->> 'name', options = coalesce(v_row -> 'options', '{}'::jsonb), barcode = v_row ->> 'barcode',
+            name = v_name, options = v_options, barcode = v_row ->> 'barcode',
             currency = coalesce(v_row ->> 'currency', 'INR'), mrp_minor = (v_row ->> 'mrpMinor')::bigint,
             selling_minor = (v_row ->> 'sellingMinor')::bigint, cost_minor = (v_row ->> 'costMinor')::bigint,
             track_inventory = coalesce((v_row ->> 'trackInventory')::boolean, true),
@@ -1204,19 +1335,24 @@ begin
         else
           insert into public.product_variants (product_id, organization_id, name, options, sku, barcode, currency, mrp_minor, selling_minor,
             cost_minor, wholesale_tiers, is_default, is_active, track_inventory, reorder_level_scaled, created_by, updated_by)
-          values (v_target, p_org, v_row ->> 'name', coalesce(v_row -> 'options', '{}'::jsonb), v_row ->> 'sku', v_row ->> 'barcode',
+          values (v_target, p_org, v_name, v_options, v_row ->> 'sku', v_row ->> 'barcode',
             coalesce(v_row ->> 'currency', 'INR'), (v_row ->> 'mrpMinor')::bigint, (v_row ->> 'sellingMinor')::bigint, (v_row ->> 'costMinor')::bigint,
             coalesce(v_row -> 'wholesaleTiers', '[]'::jsonb), false, true, coalesce((v_row ->> 'trackInventory')::boolean, true),
             (v_row ->> 'reorderLevelScaled')::bigint, p_actor, p_actor);
         end if;
       end loop;
+      -- only a product that switched to options can lose its default (retired above): the first row of
+      -- the file takes over, as the first draft does in buildVariants
       if not exists (select 1 from public.product_variants where product_id = v_target and is_active and is_default) then
         update public.product_variants set is_default = true
-        where id = (select id from public.product_variants where product_id = v_target and is_active order by created_at, id limit 1);
+        where id = (select pv.id from jsonb_array_elements(v_variants) with ordinality as t(x, ord)
+                    join public.product_variants pv on pv.product_id = v_target and pv.is_active and pv.sku = t.x ->> 'sku'
+                    order by t.ord limit 1);
       end if;
       perform app.append_event('ProductUpdated', 1, p_org, p_actor,
         jsonb_build_object('organizationId', p_org, 'productId', v_target, 'changedFields', '["import"]'::jsonb), p_correlation_id);
     end if;
+    perform app.catalog_check_variants(v_target);
     return (select jsonb_agg(jsonb_build_object(
       'rowNumber', (x ->> 'rowNumber')::integer, 'sku', x ->> 'sku',
       'action', case when v_hits ? (x ->> 'sku') then 'update' else 'create' end,
@@ -1275,8 +1411,9 @@ declare
   v_tax jsonb := case when jsonb_typeof(p_patch -> 'tax') = 'object' then p_patch -> 'tax' end;
   v_set_category boolean := coalesce((p_patch ->> 'setCategory')::boolean, false);
   v_category uuid := (p_patch ->> 'categoryId')::uuid;
-  v_add text[] := coalesce(array(select lower(trim(t)) from jsonb_array_elements_text(coalesce(p_patch -> 'addTags', '[]'::jsonb)) t where trim(t) <> ''), '{}'::text[]);
-  v_remove text[] := coalesce(array(select lower(trim(t)) from jsonb_array_elements_text(coalesce(p_patch -> 'removeTags', '[]'::jsonb)) t), '{}'::text[]);
+  -- tags are normalised like validateTags: trimmed, lower-cased, inner whitespace collapsed
+  v_add text[] := coalesce(array(select regexp_replace(lower(trim(t)), '\s+', ' ', 'g') from jsonb_array_elements_text(coalesce(p_patch -> 'addTags', '[]'::jsonb)) t where trim(t) <> ''), '{}'::text[]);
+  v_remove text[] := coalesce(array(select regexp_replace(lower(trim(t)), '\s+', ' ', 'g') from jsonb_array_elements_text(coalesce(p_patch -> 'removeTags', '[]'::jsonb)) t), '{}'::text[]);
   v_status text := p_patch ->> 'status';
   v_pct numeric;
   v_field text;
@@ -1342,11 +1479,8 @@ begin
         if v_rate not between 0 and 10000 or v_cess not between 0 and 10000 then
           raise exception 'CATALOG_INVALID_TAX: rates are basis points between 0 and 10000';
         end if;
-        -- same rule as validateTax: goods carry HSN (4/6/8 digits, not chapter 99), services SAC 99xxxx
-        if v_hsn is not null and not (case when v_p.type = 'service' then v_hsn ~ '^99[0-9]{4}$'
-                                            else v_hsn ~ '^[0-9]{4}([0-9]{2}){0,2}$' and v_hsn !~ '^99' end) then
-          raise exception 'CATALOG_INVALID_TAX: % is not a valid code for a %', v_hsn, v_p.type;
-        end if;
+        -- an HSN code on a service or a SAC code on goods fails products_hsn_sac_matches_type, which
+        -- the handler below reports as CATALOG_INVALID_TAX (the rule of validateTax)
         v_changed := array_append(v_changed, 'tax');
       end if;
       if v_set_category and v_category is distinct from v_p.category_id then

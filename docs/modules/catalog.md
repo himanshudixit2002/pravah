@@ -27,16 +27,19 @@ consumed through `EntitlementService`), Excel files (`TODO(later-xlsx-codec)`).
 | Entity | Invariants | Where enforced |
 | --- | --- | --- |
 | `Product` (aggregate, `src/domain/product.ts`) | name 1-200, slug unique per organization, description ≤ 20 000, ≤ 30 tags (lower-case words), ≤ 50 attributes | `validateDetails`, `products` checks + unique `(organization_id, slug)` |
-| | tax: HSN 4/6/8 digits for goods, SAC `99xxxx` for services, rate and cess 0-10 000 bp | `validateTax`, column checks |
-| | at least one active variant; exactly one active default; a product without options has exactly one variant; option variants cover every axis with a unique combination (≤ 3 axes, ≤ 100 variants) | `buildVariants`, `app.catalog_write_variants`, partial unique index `product_variants_one_default_idx` |
+| | tax: HSN 4/6/8 digits (never chapter 99) for goods, SAC `99xxxx` for services, rate and cess 0-10 000 bp | `validateTax`, column checks, `products_hsn_sac_matches_type` (every write path; reported as `CATALOG_INVALID_TAX`) |
+| | at least one active variant; exactly one active default; a product without options has exactly one variant and no option values; option variants name one value of every axis in the axis spelling, with a unique combination (1-3 axes with unique names and 1-50 unique values, ≤ 100 active variants) | `buildVariants`; `app.catalog_check_variants` on the stored rows after every save (`app.catalog_write_variants`) and import write; partial unique index `product_variants_one_default_idx` |
+| | variant identity is the id: a draft with an id updates that variant, a draft without one is a new variant (even with a known SKU), variants left out retire; one payload entry per id, and only ids of this product | `buildVariants` (`CATALOG_DUPLICATE_VARIANT`, `CATALOG_VARIANT_NOT_FOUND`), `app.catalog_write_variants` (same codes instead of collapsing or dropping rows) |
+| | variants come back in one canonical order from both adapters: active ones by the position of their values on the axes (axis by axis), retired ones after them, ties by creation time and id (rows of one save share `created_at`) | `orderVariants` in `buildVariants` and `toProductProps` |
 | | SKU and barcode unique per organization among active variants (retired variants keep theirs for history) | `checkProductUnique`, partial unique indexes on `(organization_id, sku)` / `(organization_id, barcode)` |
-| | selling ≤ MRP when MRP set (also for wholesale tiers); prices non-negative; tiers strictly increasing in quantity | `validatePricing`, `product_variants_selling_within_mrp` |
-| | ≤ 12 media, unique file ids, at most one primary and it is an image; a published product keeps an image | `buildMedia`, `product_media_one_primary_idx`, `product_media_primary_is_image` |
-| | publish needs `status = active` and an image; featured needs published; archived ⇔ `deleted_at` set; leaving `active` unpublishes | `Product.publish`, column checks `products_published_requires_active`, `products_featured_requires_published`, `products_archived_consistent`, trigger `app.catalog_protect_publish_columns` |
-| `Category` (`src/domain/category.ts`) | name 1-120, slug unique per `(organization, parent)` (root parents included), `path` = ids root→node, `depth = 1..4`, no cycles on move, a move never pushes a descendant past level 4 | `Category.create`, `planMove`, unique index with `nulls not distinct`, `depth` check, `catalog_move_category` |
+| | selling ≤ MRP when MRP set, also for every wholesale tier; prices non-negative; ≤ 10 tiers with strictly increasing whole quantities; amounts and tier quantities ≤ 2^53 − 1 so they stay exact as JSON numbers | `validatePricing` (`MAX_PRICE_MINOR_UNITS`), `product_variants_selling_within_mrp`, `product_variants_tiers_within_mrp`, `product_variants_tiers_valid` (`app.catalog_tiers_valid`), `product_variants_amounts_safe`; the import preview flags oversized amounts |
+| | ≤ 12 media, unique file ids, at most one primary and it is an image; a published product keeps an image; one payload entry per media id, ids of this product only | `buildMedia`, `product_media_one_primary_idx`, `product_media_primary_is_image`, `app.catalog_write_media` (`CATALOG_INVALID_MEDIA`) |
+| | publish needs `status = active` and an image; featured needs published; `published_at` set iff published (leaving the marketplace clears it); archived ⇔ `deleted_at` set; leaving `active` unpublishes; publish flags are never set by a direct insert or update | `Product.publish`/`dropPublication`, column checks `products_published_requires_active`, `products_featured_requires_published`, `products_published_at_consistent`, `products_archived_consistent`, insert/update trigger `app.catalog_protect_publish_columns` |
+| | every reference stays inside the organization: a variant, media item or collection item belongs to a product of its own organization, a product's category and a category's parent too | composite foreign keys onto `unique (organization_id, id)` of `products`, `product_categories` and `product_collections` (`*_same_org_fkey`, reported as `*_NOT_FOUND`) |
+| `Category` (`src/domain/category.ts`) | name 1-120, slug unique per `(organization, parent)` (root parents included), `path` = ids root→node, `depth = 1..4`, no cycles on move, a move never pushes a descendant past level 4; `path`/`depth` derive from the live parent of the same organization, and only `catalog_move_category` re-parents (it re-paths the subtree); tree writes of one organization are serialised | `Category.create`, `planMove`, unique index with `nulls not distinct`, `depth` check, trigger `app.catalog_guard_category_tree`, advisory lock `app.catalog_lock_category_tree` (inserts, moves, deletes), `catalog_move_category` |
 | `Collection` (`src/domain/collection.ts`) | name 1-120, slug unique per organization, `visibleUntil > visibleFrom`, ≤ 500 products (deduplicated, ordered), visible iff window contains now and not deleted | `Collection.create`, `product_collections_window_valid`, `catalog_save_collection` |
 | `ProductSnapshot` (`src/domain/product-snapshot.ts`) | deeply frozen value: product id, variant id, names, SKU, barcode, HSN/SAC, unit, tax facts, selling/MRP/cost, tiers, category id and name path | `Object.freeze` in the constructor; `app.catalog_snapshot_json` |
-| `PriceTier` | `minQuantity` positive integer, price ≤ MRP | `validatePricing` |
+| `PriceTier` | `minQuantity` positive safe integer, price ≤ MRP | `validatePricing`, `app.catalog_tiers_valid` |
 
 The `products` plan limit (Starter 50) counts live (non-archived) products: `CreateProduct`,
 `RestoreProduct` and `ImportProducts` (for the products a commit would create) call
@@ -54,8 +57,9 @@ Featured products and collections need the `marketplace.showcase` feature; a bas
 - `CollectionRepository`: `insert`, `save`, `findById`, `list({ visibleAt })`, `slugExists`.
 - `ProductSearch.search(org, query, { limit, includeDraft })`: trigram match on name, variant name,
   SKU and barcode; exact 1, prefix 0.9, substring 0.5, similarity ≥ 0.3 capped at 0.89.
-- `BarcodeLookup.lookup(org, code)`: exact barcode or SKU of an active variant of an active product,
-  as a snapshot.
+- `BarcodeLookup.lookup(org, code)`: exact barcode, else exact SKU, of an active variant of an active
+  product, as a snapshot. Barcodes and SKUs are each unique per organization, but one variant's
+  barcode may be another's SKU: the barcode wins (the scanner reads barcodes).
 - `SpreadsheetCodec.parse/serialize(format)`: `CsvSpreadsheetCodec` (RFC 4180, header
   normalisation); `xlsx` returns `CATALOG_UNSUPPORTED_FORMAT` until `TODO(later-xlsx-codec)`.
 - `FileLookup.existing(org, fileIds)`: the files module implements it; `AcceptAllFileLookup` is the
@@ -63,9 +67,15 @@ Featured products and collections need the `marketplace.showcase` feature; a bas
 
 Adapters: `InMemory*` over a shared `InMemoryCatalogDatabase` (same rules as the SQL, events to the
 injected `EventPublisher`) and `Supabase*` (rows through Zod row schemas in
-`infrastructure/supabase/rows.ts`, multi-table writes through `supabase.rpc`). Contract suites in
-`infrastructure/__contracts__` run against the in-memory adapters; the Supabase adapters are tested
-for query building, payload shapes and error mapping with a scripted fake client.
+`infrastructure/supabase/rows.ts`, multi-table writes through `supabase.rpc`). The Supabase adapters
+and `createSupabaseCatalog` take a `CatalogClient`: a real `SupabaseClient` or any `CatalogClientLike`,
+the structural slice of supabase-js they call (the identity-access pattern, so no query-builder
+generic is instantiated: TS2589). Contract suites in `infrastructure/__contracts__` run against the
+in-memory adapters; the Supabase adapters are tested for query building, payload shapes and error
+mapping with a scripted `CatalogClientLike`, plus one test that hands a real `createClient(...)` to
+the factory and walks every step of the chain they use. The contract suites import Vitest, so they
+are not exported (wave-1 rule); `src/public-api.test.ts` proves the entry point loads with
+`@pravah/testing` and `fast-check` unavailable.
 
 ## Use cases (`src/application`)
 
@@ -83,12 +93,15 @@ for query building, payload shapes and error mapping with a scripted fake client
 | `CreateCollection` / `UpdateCollection` / `ScheduleCollection` / `DeleteCollection` | `product.manage`, `marketplace.showcase` to create | collection + ordered items |
 | `ImportProducts` | `product.manage`; commit needs zero errors and the limit for new products | parse, validate (matrix), group by `product_ref`, dedupe SKUs, resolve category trails, preview or commit |
 | `ExportProducts` | `product.view` | one row per active variant in the import contract |
-| `BulkEdit` | `product.manage` | per-product outcomes (`updated` / `skipped` + reason) |
+| `BulkEdit` | `product.manage`; added tags valid (else the whole request fails) | per-product outcomes (`updated` / `skipped` + reason); tags compared in their stored form (`normalizeTag`) |
 | `GetProduct`, `ListProducts`, `SearchProducts`, `LookupByBarcode`, `GetProductSnapshots`, `ListCategories`, `GetCollection`, `ListCollections` | `product.view` | read models |
 
 Composition: `createCatalogModule(deps)`, `createInMemoryCatalog(options)`, `createSupabaseCatalog(options)`;
-`createCatalogTestKit()` wires fixed clock, sequential ids, the harness bus, `FakeEntitlementService`
-and `InMemoryFileLookup` for tests of this and other modules.
+`createCatalogTestKit()` wires a fixed clock, sequential ids, an event bus harness
+(`CatalogTestHarness`), `FakeEntitlementService` and `InMemoryFileLookup` for tests of this and other
+modules. The kit is public API that runtime code can load, so it is built from runtime packages only
+(no `@pravah/testing`, which loads Vitest); its tenants `TEST_ORGANIZATION_A/B` and owners
+`TEST_OWNER_A/B` equal `WELL_KNOWN` in `@pravah/testing`, so tests can mix both.
 
 ### Import column contract
 
@@ -99,7 +112,14 @@ and `InMemoryFileLookup` for tests of this and other modules.
 Rows are matched to products by SKU: an existing SKU updates its variant, a new SKU on a group whose
 other SKUs exist becomes a new variant, a group with no known SKU becomes a product. A group whose
 SKUs belong to several products is refused (`SKU_IN_OTHER_PRODUCT`); rows without options cannot
-update a product that has options (`OPTIONS_REQUIRED`). Export writes the same columns.
+update a product that has options (`OPTIONS_REQUIRED`). The file has no tier or default column, so an
+updated variant keeps its wholesale tiers and its default flag (an MRP below a kept tier, or a row
+that switches the currency of a tiered variant, is an error row); a product that switches to options
+retires its old variants and the first row of the file becomes the default. Options are stored in the
+spelling of the (merged) axes and unnamed option variants are named after their options, exactly as
+`buildVariants` writes them, and the result must pass the same structural rules (repeated
+combinations or kept variants without a value for a new axis are error rows). Both adapters follow
+these rules. Export writes the same columns.
 
 ## State machine
 
@@ -155,21 +175,44 @@ sequenceDiagram
 | `product_collections` / `product_collection_items` | collections with window and ordered items | unique live slug per organization, `(organization_id, sort_order, name)` |
 
 Every table: `organization_id`, audit columns, `version` where editable, `app.add_standard_triggers`.
-RLS: `*_select_members` (`app.is_member` or platform admin) and `*_write_managers`
-(`app.has_permission(organization_id, 'product.manage')`) on all six tables; anonymous reads are
-never served from these tables. Publish flags are guarded by `app.catalog_protect_publish_columns`
-(only `catalog_set_published`, the save/import/bulk functions' unpublish-on-deactivate, or the
-service role may change them).
+`products`, `product_categories` and `product_collections` carry `unique (organization_id, id)`, the
+target of the composite same-organization foreign keys (and available to other modules for the same
+purpose). RLS: `*_select_members` (`app.has_permission(organization_id, 'product.view')` or platform
+admin, the key the use cases check: a member without it, such as an accountant, sees no catalog rows
+or costs) and `*_write_managers` (`app.has_permission(organization_id, 'product.manage')`) on all six
+tables; anonymous reads are never served from these tables. Publish flags are guarded on insert and
+update by `app.catalog_protect_publish_columns` (only `catalog_set_published`, the save/import/bulk
+functions' unpublish-on-deactivate, or the service role may set them). Category paths are guarded by
+`app.catalog_guard_category_tree`.
 
 SQL functions (all `security definer`, `CODE: message` errors, permission via `app.catalog_require`):
-`catalog_save_product(p_product, p_expected_version, p_changed_fields, p_correlation_id, p_idempotency_key)`,
-`catalog_set_published(p_product_id, p_published, p_featured, p_correlation_id)`,
+`catalog_save_product(p_product, p_expected_version, p_changed_fields, p_correlation_id, p_idempotency_key)`
+(a keyed create takes a transaction advisory lock on organization + key, so a concurrent retry waits
+and then returns the first product),
+`catalog_set_published(p_product_id, p_published, p_featured, p_correlation_id)` (resolves the tenant
+and checks the caller before locking the row; another organization's product is reported as not
+found),
 `catalog_import(p_org, p_rows, p_mode, p_correlation_id)` (per-group sub-transactions, per-row results),
 `catalog_bulk_edit(p_org, p_ids, p_patch, p_correlation_id)` (per-product sub-transactions),
-`catalog_count_products(p_org)`, `catalog_move_category`, `catalog_delete_category`,
-`catalog_save_collection`. Read functions run as `security invoker` so RLS applies:
-`catalog_list_products(p_org, p_filter, p_sort, p_limit, p_cursor)`, `catalog_search`,
-`catalog_lookup_barcode`, `catalog_snapshots`. Helpers live in `app.catalog_*`.
+`catalog_count_products(p_org)`, `catalog_move_category`, `catalog_delete_category` (both take the
+tree lock), `catalog_save_collection`. Read functions run as `security invoker` so RLS applies:
+`catalog_list_products(p_org, p_filter, p_sort, p_limit, p_cursor)` (refuses an unknown sort; a name
+cursor carries the raw name, lowered with the same `lower()` the sort uses), `catalog_search`,
+`catalog_lookup_barcode`, `catalog_snapshots`. Anonymous callers are refused inside every write
+function (`app.catalog_is_anonymous`, also for the `anon` role without a JWT), on top of the revoked
+`EXECUTE`. Helpers live in `app.catalog_*`: `catalog_check_variants`, `catalog_write_variants`,
+`catalog_write_media`, `catalog_import_group` and the tree lock are not executable by API roles; the
+pure ones (`catalog_tiers_valid`, `catalog_tiers_within`, `catalog_canonical_options`,
+`catalog_variant_name`, `catalog_merge_axes`, ...) are.
+
+## Concurrency and idempotency
+
+| Write | Guard |
+| --- | --- |
+| Product update, publish, bulk edit, import of an existing product | `select ... for update` on the product row; updates carry `p_expected_version` (`CONFLICT` when stale) |
+| Keyed create (`idempotencyKey`) | advisory lock on organization + key, then `app.idempotency_lookup`/`store`: a concurrent retry returns the first product |
+| Category insert, move, delete | one advisory lock per organization tree: crossing moves cannot build a cycle, and a node created under a moving or deleted subtree sees its final state |
+| SKU, barcode, slug | partial unique indexes; a losing writer gets `CATALOG_SKU_TAKEN` / `CATALOG_BARCODE_TAKEN` / `CATALOG_SLUG_TAKEN` (an import group or bulk-edit product becomes an error row / skip) |
 
 ## Events
 
@@ -186,6 +229,8 @@ injected bus in the same call.
 - `ProductSearch`/`BarcodeLookup`: a dedicated engine can replace `SupabaseProductSearch` (ADR-0014).
 - `ProductSnapshot` + `GetProductSnapshotsQuery`: sales, purchasing and orders freeze lines through it.
 - `platform_category_key`: marketplace category landing pages map organization categories to the platform taxonomy.
+- Same-organization references: `unique (organization_id, id)` on `products`, `product_categories` and
+  `product_collections` lets other modules declare composite foreign keys that cannot cross tenants.
 
 ## Open items
 

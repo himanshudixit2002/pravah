@@ -6,6 +6,7 @@ import { parseInput } from './validate';
 import { BulkEditInputSchema, type BulkEditInput, type BulkEditOutput } from '../contracts/bulk';
 import { isEmptyPatch, type BulkEditPatch } from '../domain/bulk-edit';
 import { CatalogErrors } from '../domain/errors';
+import { validateTags } from '../domain/product-details';
 
 /**
  * Applies one patch (price %, tax, category, tags, status) to up to 500 selected products. Each
@@ -22,6 +23,10 @@ export class BulkEditUseCase {
     const parsed = parseInput(BulkEditInputSchema, input);
     if (!parsed.ok) return parsed;
     const raw = parsed.value.patch;
+    // an invalid tag fails the whole request up front, as catalog_bulk_edit does, instead of
+    // skipping every product one by one
+    const addTags = raw.addTags === undefined ? undefined : validateTags(raw.addTags);
+    if (addTags !== undefined && !addTags.ok) return addTags;
     const patch: BulkEditPatch = {
       ...(raw.price === undefined
         ? {}
@@ -36,7 +41,7 @@ export class BulkEditUseCase {
       ...(raw.categoryId === undefined
         ? {}
         : { categoryId: raw.categoryId === null ? null : asId(raw.categoryId) }),
-      ...(raw.addTags === undefined ? {} : { addTags: raw.addTags }),
+      ...(addTags === undefined ? {} : { addTags: addTags.value }),
       ...(raw.removeTags === undefined ? {} : { removeTags: raw.removeTags }),
       ...(raw.status === undefined ? {} : { status: raw.status }),
     };

@@ -72,6 +72,14 @@ describe('bulk edit', () => {
       value: ['tags'],
     });
     expect(product.snapshot().tags).toEqual(['festive']);
+    // a removal matches the stored form of the tag, whatever its spacing or case
+    expect(applyBulkEdit(product, { addTags: ['Gift  Pack'] }, meta).ok).toBe(true);
+    expect(product.snapshot().tags).toEqual(['festive', 'gift pack']);
+    expect(applyBulkEdit(product, { removeTags: [' GIFT   pack '] }, meta)).toEqual({
+      ok: true,
+      value: ['tags'],
+    });
+    expect(product.snapshot().tags).toEqual(['festive']);
     expect(
       applyBulkEdit(
         product,

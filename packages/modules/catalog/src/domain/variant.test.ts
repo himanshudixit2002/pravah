@@ -259,16 +259,20 @@ describe('variant identity and order', () => {
     if (!built.ok) throw new Error('setup');
     expect(built.value.variants.map((v) => v.sku)).toEqual(['S-R', 'S-B', 'M-R', 'M-B']);
     expect(built.value.variants.find((v) => v.isDefault)?.sku).toBe('M-B');
+    const kept = built.value.variants.find((v) => v.sku === 'M-R');
+    if (kept === undefined) throw new Error('setup');
     const later = new Date('2026-04-02T09:00:00.000Z');
+    // the draft re-identifies M-R by its id (ids are the only identity: see the next test)
     const shrunk = buildVariants({
       hasVariants: true,
       optionAxes: [SIZE, COLOR],
-      drafts: [aVariantDraft({ sku: 'M-R', options: { Size: 'M', Color: 'Red' } })],
+      drafts: [aVariantDraft({ id: kept.id, sku: 'M-R', options: { Size: 'M', Color: 'Red' } })],
       existing: built.value.variants,
       newId,
       now: later,
     });
     if (!shrunk.ok) throw new Error('setup');
+    expect(shrunk.value.variants[0]).toMatchObject({ id: kept.id, isDefault: true });
     // retired variants follow by creation time, then id (here: the order they were drafted in)
     expect(shrunk.value.variants.map((v) => [v.sku, v.isActive])).toEqual([
       ['M-R', true],
@@ -280,5 +284,33 @@ describe('variant identity and order', () => {
     expect(orderVariants(reversed, [SIZE, COLOR]).map((v) => v.sku)).toEqual(
       built.value.variants.map((v) => v.sku),
     );
+  });
+
+  it('treats a draft without an id as a new variant even when it repeats a stored SKU', () => {
+    const first = buildVariants({
+      hasVariants: false,
+      optionAxes: [],
+      drafts: [aVariantDraft({ sku: 'CHAI-250' })],
+      existing: [],
+      newId,
+      now: NOW,
+    });
+    if (!first.ok) throw new Error('setup');
+    const stored = first.value.variants[0];
+    if (stored === undefined) throw new Error('setup');
+    const again = buildVariants({
+      hasVariants: false,
+      optionAxes: [],
+      drafts: [aVariantDraft({ sku: 'CHAI-250' })],
+      existing: first.value.variants,
+      newId,
+      now: NOW,
+    });
+    if (!again.ok) throw new Error('setup');
+    // the stored row retires with its SKU (documents keep pointing at it); the new one is active
+    expect(again.value.variants.map((v) => [v.sku, v.isActive, v.id === stored.id])).toEqual([
+      ['CHAI-250', true, false],
+      ['CHAI-250', false, true],
+    ]);
   });
 });

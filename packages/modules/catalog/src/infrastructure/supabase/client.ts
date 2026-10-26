@@ -15,9 +15,58 @@ export interface QueryResponse {
   readonly error: PostgrestErrorLike | null;
 }
 
+/*
+ * The slice of supabase-js the adapters touch, as structural types (the identity-access pattern):
+ * adapters are unit-tested with plain objects, and no query-builder generic is ever instantiated,
+ * which is what triggers TS2589 when supabase-js types are wrapped.
+ */
+
+/** A PostgREST filter chain; every step can be awaited for `{ data, error }`. */
+export interface CatalogFilterBuilder extends PromiseLike<unknown> {
+  select(columns?: string): CatalogFilterBuilder;
+  eq(column: string, value: unknown): CatalogFilterBuilder;
+  neq(column: string, value: unknown): CatalogFilterBuilder;
+  in(column: string, values: readonly unknown[]): CatalogFilterBuilder;
+  is(column: string, value: boolean | null): CatalogFilterBuilder;
+  or(filters: string): CatalogFilterBuilder;
+  order(column: string): CatalogFilterBuilder;
+  limit(count: number): CatalogFilterBuilder;
+  maybeSingle(): PromiseLike<unknown>;
+}
+
+export interface CatalogQueryBuilder {
+  select(columns?: string): CatalogFilterBuilder;
+  insert(values: Record<string, unknown>): CatalogFilterBuilder;
+  update(values: Record<string, unknown>): CatalogFilterBuilder;
+}
+
+/** What the adapters call: tables through `from`, SQL functions through `rpc`. */
+export interface CatalogClientLike {
+  from(table: string): CatalogQueryBuilder;
+  rpc(fn: string, args?: Record<string, unknown>): PromiseLike<unknown>;
+}
+
 /**
- * supabase-js is used untyped; every builder is awaited through this helper so `any` never
- * reaches adapter code. Rows are then validated with Zod.
+ * What the adapters and `createSupabaseCatalog` accept: a real `SupabaseClient` or a
+ * `CatalogClientLike`. The parameter types are `never` on purpose, so a real client is assignable
+ * without TypeScript comparing its query-builder generics structurally (TS2589).
+ */
+export interface CatalogClient {
+  from(relation: never): unknown;
+  rpc(fn: never, args?: never): unknown;
+}
+
+/**
+ * Narrows by assertion; `adapters.test.ts` proves at runtime that a real supabase-js client exposes
+ * every step of the chain the adapters use.
+ */
+export function asCatalogClientLike(client: CatalogClient): CatalogClientLike {
+  return client as CatalogClientLike;
+}
+
+/**
+ * Every builder is awaited through this helper so an untyped response never reaches adapter code.
+ * Rows are then validated with Zod.
  */
 export async function run(query: PromiseLike<unknown>): Promise<QueryResponse> {
   const response = (await query) as { data?: unknown; error?: PostgrestErrorLike | null };

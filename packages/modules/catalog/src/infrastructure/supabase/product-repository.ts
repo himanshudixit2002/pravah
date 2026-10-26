@@ -1,4 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
 import { ProductUpdated } from '@pravah/events';
 import {
   CommonErrors,
@@ -11,7 +10,17 @@ import {
   type OrganizationId,
   type Page,
 } from '@pravah/kernel';
-import { exactlyOne, many, mapSupabaseError, one, parseRow, run } from './client';
+import {
+  asCatalogClientLike,
+  exactlyOne,
+  many,
+  mapSupabaseError,
+  one,
+  parseRow,
+  run,
+  type CatalogClient,
+  type CatalogClientLike,
+} from './client';
 import {
   BulkOutcomeRowSchema,
   CountRowSchema,
@@ -59,7 +68,11 @@ interface Cursor {
  * the outbox events commit together; the in-process events the aggregate collected are dropped.
  */
 export class SupabaseProductRepository implements ProductRepository {
-  constructor(private readonly client: SupabaseClient) {}
+  private readonly client: CatalogClientLike;
+
+  constructor(client: CatalogClient) {
+    this.client = asCatalogClientLike(client);
+  }
 
   insert(product: Product, options: WriteOptions = {}): AsyncResult<Product> {
     return this.persist(product, null, options);

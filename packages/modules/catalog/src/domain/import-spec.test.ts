@@ -153,6 +153,12 @@ describe('parseImportRecord', () => {
     [{ cost_price: 'x' }, ['cost_price:INVALID_NUMBER']],
     [{ selling_price: '130' }, ['selling_price:CATALOG_SELLING_ABOVE_MRP']],
     [{ selling_price: '-1', mrp: '' }, ['selling_price:INVALID_PRICING']],
+    // 2^53 paise: no longer exact as a JSON number, refused at commit by validatePricing and SQL
+    [
+      { mrp: '', selling_price: '90071992547409.92', cost_price: '90071992547409.92' },
+      ['selling_price:INVALID_PRICING', 'cost_price:INVALID_PRICING'],
+    ],
+    [{ mrp: '90071992547409.92', selling_price: '90071992547409.91' }, ['mrp:INVALID_PRICING']],
     [{ tags: 'ok|bad!' }, ['tags:INVALID_TAGS']],
     [{ track_inventory: 'sometimes' }, ['track_inventory:INVALID_BOOLEAN']],
     [{ reorder_level: 'few' }, ['reorder_level:INVALID_NUMBER']],
@@ -196,9 +202,9 @@ describe('groupImportRows', () => {
       ['MUG', false, [4]],
     ]);
     expect(groups[0]?.optionAxes).toEqual([{ name: 'Size', values: ['S', 'm'] }]);
-    expect(groups[0]?.variants.map((v) => [v.sku, v.name])).toEqual([
-      ['TEE-S', 'Small'],
-      ['TEE-M', null],
+    expect(groups[0]?.variants.map((v) => [v.sku, v.name, v.options])).toEqual([
+      ['TEE-S', 'Small', { Size: 'S' }],
+      ['TEE-M', null, { Size: 'm' }],
     ]);
     expect(groups[0]?.categoryId).toBeNull();
     expect(groups[0]?.categoryTrail).toEqual(['Food', 'Tea']);
@@ -231,5 +237,25 @@ describe('groupImportRows', () => {
     const tooManyAxes = groupImportRows([rowOf({ sku: 'X', options: 'A=1|B=2|C=3|D=4' }, 2)]);
     expect(tooManyAxes.groups).toEqual([]);
     expect(tooManyAxes.issues.map((i) => i.code)).toEqual(['INVALID_OPTIONS']);
+  });
+
+  it('reports rows missing an axis or repeating a combination, so the preview shows them', () => {
+    const { groups, issues } = groupImportRows([
+      rowOf({ product_ref: 'TEE', sku: 'TEE-S-R', options: 'Size=S|Color=Red' }, 2),
+      rowOf({ product_ref: 'TEE', sku: 'TEE-M', options: 'Size=M' }, 3),
+      rowOf({ product_ref: 'TEE', sku: 'TEE-S-R2', options: 'size=s|color=RED' }, 4),
+      rowOf({ product_ref: 'TEE', sku: 'TEE-M-R', options: 'Size=M|Color=Red' }, 5),
+    ]);
+    expect(issues.map((i) => [i.rowNumber, i.code])).toEqual([
+      [3, 'INVALID_OPTIONS'],
+      [4, 'DUPLICATE_OPTIONS'],
+    ]);
+    expect(groups[0]?.variants.map((v) => v.sku)).toEqual(['TEE-S-R', 'TEE-M-R']);
+    const lone = groupImportRows([
+      rowOf({ product_ref: 'X', sku: 'X-1', options: 'Size=S' }, 2),
+      rowOf({ product_ref: 'X', sku: 'X-2', options: 'SIZE=s' }, 3),
+    ]);
+    expect(lone.groups[0]?.variants.map((v) => v.sku)).toEqual(['X-1']);
+    expect(lone.issues.map((i) => i.code)).toEqual(['DUPLICATE_OPTIONS']);
   });
 });

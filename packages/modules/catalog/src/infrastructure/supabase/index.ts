@@ -10,6 +10,7 @@ export {
   RPC_SAVE_COLLECTION,
 } from './collection-repository';
 export {
+  asCatalogClientLike,
   exactlyOne,
   many,
   mapSupabaseError,
@@ -17,6 +18,10 @@ export {
   parseRow,
   run,
   RowShapeInvalid,
+  type CatalogClient,
+  type CatalogClientLike,
+  type CatalogFilterBuilder,
+  type CatalogQueryBuilder,
   type PostgrestErrorLike,
   type QueryResponse,
 } from './client';
