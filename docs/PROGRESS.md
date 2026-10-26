@@ -45,7 +45,7 @@ Status values: done, in progress, not started, blocked.
 | 17 | Edge Functions, event worker, scheduled jobs | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/edge-functions-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 18 | Demo seed data | not started | | |
 | 19 | Web: sign-in, sign-up, onboarding | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-auth-onboarding-status.md` if it exists, then finish |
-| 20 | Web: public marketplace | not started | | |
+| 20 | Web: public marketplace | in progress | | started early alongside the unfinished web shell and marketplace module; read `docs/handoff/web-public-status.md` if it exists, then finish |
 | 21 | Web: customer account | not started | | |
 | 22 | Web: dashboard home, company, team, settings, billing | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-dashboard-company-status.md` if it exists, then finish |
 | 23 | Web: products, inventory, purchasing | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-catalog-status.md` if it exists, then finish |
