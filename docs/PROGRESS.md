@@ -48,9 +48,9 @@ Status values: done, in progress, not started, blocked.
 | 20 | Web: public marketplace | not started | | |
 | 21 | Web: customer account | not started | | |
 | 22 | Web: dashboard home, company, team, settings, billing | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-dashboard-company-status.md` if it exists, then finish |
-| 23 | Web: products, inventory, purchasing | not started | | |
+| 23 | Web: products, inventory, purchasing | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-catalog-status.md` if it exists, then finish |
 | 24 | Web: invoices, POS, orders, customers | not started | | |
-| 25 | Web: accounting, reports, GST | not started | | |
+| 25 | Web: accounting, reports, GST | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-finance-status.md` if it exists, then finish |
 | 26 | Web: campaigns, vouchers, claims, draws, loyalty, reviews | not started | | |
 | 27 | Web: platform admin console | not started | | |
 | 28 | Mobile: customer mode | not started | | |
