@@ -94,22 +94,22 @@ Registered now (handler and job names are pinned by `_shared/registrations.test.
 | notifications | the 19 `notifications.*` handlers | `notification_pending`, `notification_digests`, `push_receipts` |
 | customers | the 5 `customers.stats.*` handlers; its lookups back notifications' segment audiences | none |
 | tax | `tax.invoice-issued`, `.invoice-voided`, `.credit-note-issued`, `.vendor-bill-recorded` | none |
+| reporting | the 33 `reporting.on<Event>` handlers | `report_refresh` (00:15 IST), `scheduled_reports` (every 15 min; each due schedule records a failed run until the two adapters below exist) |
+| accounting | the 17 `accounting.on<Event>` handlers (auto-posting, `InvoiceVoided`, `OrganizationCreated`) | `recurring_journals` (06:00 IST) |
+| inventory | the 7 `inventory.on<Event>` handlers | `low_stock_check` (hourly) |
+| platform-admin | `platform-admin.foldMergedCustomers` | none; `AdminJobsRunRecorder` records every scheduled run in `admin_jobs` (`RecordJobRun`) after the log line |
 | catalog | none (consumes no events, runs no jobs): nothing to register | none |
 
 Still to wire (item 16), once each module is finished and its package typechecks:
 
 | Module | Handlers | Jobs (brief name, suggested schedule) | Functions and other wiring |
 | --- | --- | --- | --- |
-| accounting | its posting handlers | `recurring_journals` (daily 01:00 IST), `depreciation_run` (monthly) | |
-| inventory | its handlers | | |
 | sales | its handlers | `recurring_invoices` (daily 01:00 IST), `invoice_reminders` (09:00 IST), `mark_overdue` (daily 01:00 IST) | `pos-checkout` (user-facing: `authenticateUser`) |
 | purchasing | its handlers | `recurring_expenses` (daily 01:00 IST) | |
 | payments | its handlers | `payment_reconciliation` (02:00 IST) | `razorpay-webhook`: raw body and `x-razorpay-signature` to `HandleWebhook`, answer 200 fast, store every event; deploy with `--no-verify-jwt` (Razorpay sends no JWT) and add `[functions.razorpay-webhook] verify_jwt = false` to `supabase/config.toml` |
 | rewards | its handlers (and `CustomerMerged`, ADR-0075) | `campaign_schedule_tick` (every minute), `voucher_expiry` (daily 01:00 IST), `voucher_expiry_reminders` (09:00 IST) | `claim-evaluate`, `voucher-redeem` (user-facing) |
 | engagement | its handlers (and `CustomerMerged`) | `points_expiry`, `prize_forfeit` (daily 01:00 IST) | `draw-runner` (`RunDraw`); pass its draw-participant lookup to notifications |
 | marketplace | its handlers | | pass its follower lookup to notifications (`modules/notifications.ts`) |
-| reporting | its handlers | `scheduled_reports` (hourly), `report_refresh` (every 15 min), `receivables_snapshot` (daily) | |
-| platform-admin | its handlers | `announcement_publish` (every minute) | replace `LogJobRunRecorder` with its `RecordJobRun` (`admin_jobs`) in `scheduled/main.ts` |
 | reviews, orders-fulfillment | their handlers | | |
 
 Blocked: `export-user-data` and the `data_export_jobs` job. identity-access's
@@ -119,6 +119,10 @@ files module allows user-owned files only for `avatar` and `claim_upload` (`file
 `application/json`, and `FileStorage` has no server-side upload. A files change (a user-owned private
 export purpose that accepts the archive, plus a service-context upload) must come first; then the
 adapter and the function are a registry file and a `main.ts`.
+
+Not scheduled: accounting's `depreciation_run`. `RunDepreciation` works for the organization in its context, and accounting exposes no cross-organization sweep (the way `RunRecurringJournals` sweeps every template), so a platform-wide monthly job needs that sweep in accounting first; then it is one more job in `_shared/modules/accounting.ts` and `cron.sql`. platform-admin has no announcement use case, so `announcement_publish` from the brief has nothing to run yet.
+
+Partly wired: reporting's `scheduled_reports` needs a `ReportFileStore` and a `ReportDeliveryPort`. The worker passes adapters that refuse with `WORKER_CAPABILITY_UNAVAILABLE` (`_shared/modules/reporting.ts`), so a due schedule records a failed run and moves on instead of pretending to deliver. The file store can be built over the files module (organization-owned `export` purpose, CSV allowed; upload through a signed upload URL with the service role); delivery needs notifications to add its `report.ready` template first (notifications owns the wording). Build both together: storing files alone would leave an undelivered file behind on every run. `receivables_snapshot` from the brief is covered by `report_refresh`, which takes the ageing snapshots.
 
 To wire a module:
 

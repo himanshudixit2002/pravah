@@ -73,6 +73,10 @@ begin
       ('notification_digests', '0 * * * *'),
       ('push_receipts', '*/15 * * * *'),
       ('subscription_renewal', '15 * * * *'),
+      ('scheduled_reports', '*/15 * * * *'),
+      ('report_refresh', '45 18 * * *'),
+      ('recurring_journals', '30 0 * * *'),
+      ('low_stock_check', '30 * * * *'),
       ('account_deletions', '30 19 * * *'),
       ('audit_retention', '30 20 * * *'),
       ('storage_cleanup', '30 21 * * *')

@@ -84,8 +84,11 @@ export class JsonLogger implements Logger {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[this.minLevel]) return;
     const record: Record<string, unknown> = { level, time: this.now().toISOString(), message };
     for (const [key, value] of Object.entries({ ...this.base, ...fields })) {
-      record[key] = serialise(value);
+      // Modules log fields such as `message` (an error's text); keep the line's own keys intact.
+      record[RESERVED_KEYS.has(key) ? `field_${key}` : key] = serialise(value);
     }
     this.sink.write(level, JSON.stringify(record));
   }
 }
+
+const RESERVED_KEYS: ReadonlySet<string> = new Set(['level', 'time', 'message']);

@@ -80,6 +80,10 @@ describe('the service-role client', () => {
       '/rest/v1/rpc/notifications_due',
       '/rest/v1/rpc/billing_due_subscriptions',
       '/rest/v1/rpc/audit_purge_expired',
+      '/rest/v1/rpc/reporting_refresh',
+      '/rest/v1/rpc/reporting_claim_due_schedules',
+      '/rest/v1/rpc/inventory_check_low_stock',
+      '/rest/v1/recurring_journals',
     ]) {
       expect(paths).toContain(workerOnly);
     }
@@ -119,6 +123,7 @@ describe('the service-role client', () => {
       'audit.onSubscriptionChanged',
       'billing-plans.invalidate-entitlements',
       'organizations.syncPlanCode',
+      'reporting.onSubscriptionChanged',
     ]);
     expectServiceRoleOnly(requests);
   });

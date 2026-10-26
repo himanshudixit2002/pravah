@@ -1,10 +1,11 @@
-import { CommonErrors, err, ok, type ActorContext } from '@pravah/kernel';
+import { CommonErrors, asId, createActorContext, err, ok, type ActorContext } from '@pravah/kernel';
 import { describe, expect, it } from 'vitest';
 import { testPlatform } from './__tests__/support';
 import {
   JobInputSchema,
   JobRegistry,
   LogJobRunRecorder,
+  requireServiceContext,
   runJob,
   serviceContext,
   withLimit,
@@ -183,5 +184,20 @@ describe('serviceContext', () => {
     expect(ctx.permissions).toBe('*');
     expect(ctx.actorId).toBeNull();
     expect(ctx.isPlatformAdmin).toBe(false);
+  });
+
+  it('is the only context requireServiceContext lets through', () => {
+    const platform = testPlatform();
+    expect(
+      requireServiceContext(serviceContext('c-123456', platform.clock, platform.logger)).ok,
+    ).toBe(true);
+    const owner = createActorContext({
+      actorId: asId<'UserId'>('13131313-1313-4313-8313-131313131313'),
+      permissions: '*',
+      clock: platform.clock,
+      logger: platform.logger,
+    });
+    const refused = requireServiceContext(owner);
+    expect(!refused.ok && refused.error.code).toBe('FORBIDDEN');
   });
 });

@@ -26,13 +26,18 @@ Schedules are UTC (pg_cron's `cron.timezone` is GMT); IST is UTC+05:30.
 | `notification_digests` | notifications `SendDigests` | `0 * * * *` | hourly | Assigns a batch id to the rows it sends, so they are not due again. |
 | `push_receipts` | notifications `ProcessReceipts` | `*/15 * * * *` | every 15 min | Checks receipts at least 15 min after a send, gives up after 24 h; re-running only re-reads. |
 | `subscription_renewal` | billing-plans `RunDueRenewals` | `15 * * * *` | hourly at :45 | `billing_renew_subscription` locks each due row and advances it; a second run finds nothing due. |
+| `scheduled_reports` | reporting `RunScheduledReports` | `*/15 * * * *` | every 15 min | Leases due schedules (`for update skip locked`, 10-minute lease) and moves each to its next slot after recording the outcome. Until the worker has a report file store and notifications a `report.ready` template, each run records `WORKER_CAPABILITY_UNAVAILABLE`. |
+| `report_refresh` | reporting `RefreshReadModels` | `45 18 * * *` | 00:15 | Recomputes the read models for the closed local day (ageing snapshots, campaign metrics, `mv_kpi_monthly`); rerunning recomputes the same values. |
+| `recurring_journals` | accounting `RunRecurringJournals` | `30 0 * * *` | 06:00 | Posts each due template with source `(recurring, template:date)`, catching up missed runs; a run never posts twice. Runs when the UTC date (which the use case uses) is already the Indian date. |
+| `low_stock_check` | inventory `CheckLowStock` (`runScheduled`) | `30 * * * *` | hourly at :00 | Opens one alert (`StockLow`) per position at or below its reorder level and clears replenished ones; an open alert is never raised twice. |
 | `account_deletions` | identity-access `FinalizeAccountDeletions` | `30 19 * * *` | 01:00 | Finalised profiles are no longer due; the auth soft delete is idempotent. |
 | `audit_retention` | audit `PurgeExpiredAuditEntries` | `30 20 * * *` | 02:00 | Deletes entries past retention (3 years, 7 for financial and reward actions); a rerun deletes nothing new. Ignores `limit`. |
 | `storage_cleanup` | files `PurgeDeletedFiles` | `30 21 * * *` | 03:00 | Bytes first, then rows; storage deletes are idempotent and a row goes only once its bytes are gone. |
 
 A run that returns an error answers with the error's status (pg_net records it) and is logged as
-`job run` with `status: failed`. Every run is logged with its summary; platform-admin's `admin_jobs`
-takes over recording when that module is wired. Jobs of modules not finished yet are listed in the
+`job run` with `status: failed`. Every run is logged with its summary and recorded in platform-admin's
+`admin_jobs` (`RecordJobRun`), the console's job history; a run that cannot be recorded there is
+logged as a warning (`job run was not recorded in admin_jobs`) and the job's own result stands. Jobs of modules not finished yet are listed in the
 README ("Wiring status"); calling them answers `404 JOB_NOT_FOUND`.
 
 ## The event worker
@@ -152,7 +157,7 @@ with 401 between the two steps.
 ## Checks
 
 ```bash
-bash supabase/functions/_build/check.sh   # typechecks, lint, 95 unit tests, bundle
+bash supabase/functions/_build/check.sh   # typechecks, lint, 99 unit tests, bundle
 bash scripts/functions-smoke.sh           # against the running local stack
 ```
 
@@ -162,10 +167,10 @@ run on 2026-10-26:
 
 ```text
 == bundling the functions
-  supabase/functions/_dist/event-worker.js  850 KiB
-  supabase/functions/_dist/scheduled.js  841 KiB
+  supabase/functions/_dist/event-worker.js  1643 KiB
+  supabase/functions/_dist/scheduled.js  1635 KiB
 bundled 2 functions with esbuild 0.28.2
-== throwaway queue database pravah_fn_smoke_18684
+== throwaway queue database pravah_fn_smoke_147
 ok   the queue database has pgmq domain_events
 == serving the functions (supabase functions serve --no-verify-jwt)
 == event-worker
@@ -193,5 +198,5 @@ functions-smoke: PASS (17 checks)
 ```
 
 `supabase/seed/cron.sql` was also checked against the local `postgres` database inside a transaction
-that was rolled back: it registers the 8 `pravah-*` jobs, a second run keeps 8, and the generated
+that was rolled back: it registers the 12 `pravah-*` jobs, a second run keeps 12, and the generated
 command executes; nothing persisted. In the throwaway databases, which lack pg_cron, it is a no-op.

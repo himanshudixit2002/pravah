@@ -114,6 +114,16 @@ export function serviceContext(correlationId: string, clock: Clock, logger: Logg
   return createActorContext({ permissions: '*', correlationId, clock, logger });
 }
 
+/**
+ * For jobs whose use case takes no `ActorContext` (a worker-only sweep): refuse anything but the
+ * service role, as every other job's use case does itself.
+ */
+export function requireServiceContext(ctx: ActorContext): Result<void> {
+  return ctx.actorId === null && ctx.permissions === '*'
+    ? ok()
+    : err(CommonErrors.Forbidden({ reason: 'scheduled jobs run as the service role' }));
+}
+
 export interface JobRunnerDeps {
   readonly clock: Clock;
   readonly logger: Logger;

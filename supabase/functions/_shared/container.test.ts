@@ -69,8 +69,11 @@ describe('openWorkerSession', () => {
         .map((h) => h.name)
         .sort(),
     ).toEqual([
+      'accounting.onInvoiceIssued',
       'customers.stats.invoice_issued',
+      'inventory.onInvoiceIssued',
       'notifications.invoice-issued',
+      'reporting.onInvoiceIssued',
       'tax.invoice-issued',
     ]);
     await session.close();

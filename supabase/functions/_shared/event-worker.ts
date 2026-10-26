@@ -47,12 +47,12 @@ export function createEventWorkerHandler(
       return json({ ok: true, correlationId, ...report });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      logger.error('event worker run failed', { message });
+      logger.error('event worker run failed', { reason: message });
       return errorResponse(CommonErrors.Unexpected({ cause: message }), correlationId);
     } finally {
       await session.close().catch((cause: unknown) => {
         logger.warn('closing the database connection failed', {
-          message: cause instanceof Error ? cause.message : String(cause),
+          reason: cause instanceof Error ? cause.message : String(cause),
         });
       });
     }

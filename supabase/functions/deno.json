@@ -9,7 +9,12 @@
     "@pravah/audit": "../../packages/modules/audit/src/index.ts",
     "@pravah/notifications": "../../packages/modules/notifications/src/index.ts",
     "@pravah/customers": "../../packages/modules/customers/src/index.ts",
+    "@pravah/catalog": "../../packages/modules/catalog/src/index.ts",
     "@pravah/tax": "../../packages/modules/tax/src/index.ts",
+    "@pravah/reporting": "../../packages/modules/reporting/src/index.ts",
+    "@pravah/accounting": "../../packages/modules/accounting/src/index.ts",
+    "@pravah/inventory": "../../packages/modules/inventory/src/index.ts",
+    "@pravah/platform-admin": "../../packages/modules/platform-admin/src/index.ts",
     "zod": "npm:zod@4.6.7",
     "@supabase/supabase-js": "npm:@supabase/supabase-js@2.118.0",
     "postgres": "npm:postgres@3.4.7"

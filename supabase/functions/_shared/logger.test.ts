@@ -51,6 +51,23 @@ describe('JsonLogger', () => {
     ]);
   });
 
+  it('keeps its own keys when a field has the same name, and keeps the field too', () => {
+    const sink = new RecordingSink();
+    new JsonLogger({ sink, now }).warn('renewal failed', {
+      message: 'Something went wrong',
+      level: 'x',
+      code: 'UNEXPECTED',
+    });
+    expect(sink.lines[0]?.record).toEqual({
+      level: 'warn',
+      time: '2026-10-26T06:30:00.000Z',
+      message: 'renewal failed',
+      field_message: 'Something went wrong',
+      field_level: 'x',
+      code: 'UNEXPECTED',
+    });
+  });
+
   it('serialises errors and bigints, which JSON cannot represent', () => {
     const sink = new RecordingSink();
     new JsonLogger({ sink, now }).error('failed', { cause: new TypeError('bad'), id: 42n });
