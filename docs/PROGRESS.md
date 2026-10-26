@@ -46,7 +46,7 @@ Status values: done, in progress, not started, blocked.
 | 18 | Demo seed data | not started | | |
 | 19 | Web: sign-in, sign-up, onboarding | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-auth-onboarding-status.md` if it exists, then finish |
 | 20 | Web: public marketplace | in progress | | started early alongside the unfinished web shell and marketplace module; read `docs/handoff/web-public-status.md` if it exists, then finish |
-| 21 | Web: customer account | not started | | |
+| 21 | Web: customer account | in progress | | started alongside the unfinished web shell; account, privacy and linked-business screens first, rewards/orders/engagement screens as those modules land. Read `docs/handoff/web-customer-status.md` if it exists |
 | 22 | Web: dashboard home, company, team, settings, billing | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-dashboard-company-status.md` if it exists, then finish |
 | 23 | Web: products, inventory, purchasing | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-catalog-status.md` if it exists, then finish |
 | 24 | Web: invoices, POS, orders, customers | in progress | | started alongside the unfinished web shell and sales/orders/payments modules; read `docs/handoff/web-dashboard-sales-status.md` if it exists, then finish |
