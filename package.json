@@ -29,6 +29,8 @@
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
+    "@pravah/config": "workspace:*",
+    "@pravah/demo-data": "workspace:*",
     "@pravah/events": "workspace:*",
     "@types/node": "catalog:",
     "husky": "^9.1.7",

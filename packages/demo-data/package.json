@@ -1,0 +1,53 @@
+{
+  "name": "@pravah/demo-data",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic demo data generators and the local seed runner",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pravah/accounting": "workspace:*",
+    "@pravah/audit": "workspace:*",
+    "@pravah/billing-plans": "workspace:*",
+    "@pravah/catalog": "workspace:*",
+    "@pravah/customers": "workspace:*",
+    "@pravah/engagement": "workspace:*",
+    "@pravah/events": "workspace:*",
+    "@pravah/files": "workspace:*",
+    "@pravah/identity-access": "workspace:*",
+    "@pravah/inventory": "workspace:*",
+    "@pravah/kernel": "workspace:*",
+    "@pravah/marketplace": "workspace:*",
+    "@pravah/notifications": "workspace:*",
+    "@pravah/orders-fulfillment": "workspace:*",
+    "@pravah/organizations": "workspace:*",
+    "@pravah/payments": "workspace:*",
+    "@pravah/platform-admin": "workspace:*",
+    "@pravah/purchasing": "workspace:*",
+    "@pravah/reporting": "workspace:*",
+    "@pravah/reviews": "workspace:*",
+    "@pravah/rewards": "workspace:*",
+    "@pravah/sales": "workspace:*",
+    "@pravah/tax": "workspace:*",
+    "@supabase/supabase-js": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@pravah/config": "workspace:*",
+    "@pravah/testing": "workspace:*",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

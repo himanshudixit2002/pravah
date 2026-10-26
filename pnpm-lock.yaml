@@ -74,6 +74,12 @@ importers:
       '@commitlint/config-conventional':
         specifier: ^21.2.4
         version: 21.2.4
+      '@pravah/config':
+        specifier: workspace:*
+        version: link:packages/config
+      '@pravah/demo-data':
+        specifier: workspace:*
+        version: link:packages/demo-data
       '@pravah/events':
         specifier: workspace:*
         version: link:packages/events
@@ -637,6 +643,103 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+
+  packages/demo-data:
+    dependencies:
+      '@pravah/accounting':
+        specifier: workspace:*
+        version: link:../modules/accounting
+      '@pravah/audit':
+        specifier: workspace:*
+        version: link:../modules/audit
+      '@pravah/billing-plans':
+        specifier: workspace:*
+        version: link:../modules/billing-plans
+      '@pravah/catalog':
+        specifier: workspace:*
+        version: link:../modules/catalog
+      '@pravah/customers':
+        specifier: workspace:*
+        version: link:../modules/customers
+      '@pravah/engagement':
+        specifier: workspace:*
+        version: link:../modules/engagement
+      '@pravah/events':
+        specifier: workspace:*
+        version: link:../events
+      '@pravah/files':
+        specifier: workspace:*
+        version: link:../modules/files
+      '@pravah/identity-access':
+        specifier: workspace:*
+        version: link:../modules/identity-access
+      '@pravah/inventory':
+        specifier: workspace:*
+        version: link:../modules/inventory
+      '@pravah/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@pravah/marketplace':
+        specifier: workspace:*
+        version: link:../modules/marketplace
+      '@pravah/notifications':
+        specifier: workspace:*
+        version: link:../modules/notifications
+      '@pravah/orders-fulfillment':
+        specifier: workspace:*
+        version: link:../modules/orders-fulfillment
+      '@pravah/organizations':
+        specifier: workspace:*
+        version: link:../modules/organizations
+      '@pravah/payments':
+        specifier: workspace:*
+        version: link:../modules/payments
+      '@pravah/platform-admin':
+        specifier: workspace:*
+        version: link:../modules/platform-admin
+      '@pravah/purchasing':
+        specifier: workspace:*
+        version: link:../modules/purchasing
+      '@pravah/reporting':
+        specifier: workspace:*
+        version: link:../modules/reporting
+      '@pravah/reviews':
+        specifier: workspace:*
+        version: link:../modules/reviews
+      '@pravah/rewards':
+        specifier: workspace:*
+        version: link:../modules/rewards
+      '@pravah/sales':
+        specifier: workspace:*
+        version: link:../modules/sales
+      '@pravah/tax':
+        specifier: workspace:*
+        version: link:../modules/tax
+      '@supabase/supabase-js':
+        specifier: 'catalog:'
+        version: 2.118.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@pravah/config':
+        specifier: workspace:*
+        version: link:../config
+      '@pravah/testing':
+        specifier: workspace:*
+        version: link:../testing
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.5
+      eslint:
+        specifier: 'catalog:'
+        version: 10.13.0(jiti@2.7.0)(supports-color@8.1.1)
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@types/node@26.6.5)(@vitest/coverage-v8@5.0.5)(jsdom@30.1.3(@noble/hashes@1.8.0))(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/design-tokens:
     devDependencies:
