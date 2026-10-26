@@ -30,6 +30,8 @@ const KNOWN_CODES: Readonly<Record<string, Factory>> = {
 export interface MapErrorOptions {
   /** What a unique-index violation (`23505`) means for this write; defaults to `CUSTOMER_DUPLICATE`. */
   readonly unique?: ErrorFactory<string> | undefined;
+  /** What a foreign-key violation (`23503`) means for this write; unexpected unless named. */
+  readonly foreignKey?: ErrorFactory<string> | undefined;
 }
 
 export function mapSupabaseError(
@@ -53,11 +55,13 @@ export function mapSupabaseError(
       return factory({ ...details, reason, ...existing });
     }
   }
-  // Row Level Security denials surface as 42501; unique partial indexes as 23505.
+  // Row Level Security denials surface as 42501; unique partial indexes as 23505; composite foreign
+  // keys (a row hung off another tenant's customer) as 23503.
   if (error.code === '42501') return CommonErrors.Forbidden(details);
   if (error.code === '28000') return CommonErrors.Unauthenticated(details);
   if (error.code === '23505') return (options.unique ?? CustomerErrors.Duplicate)(details);
-  return CommonErrors.Unexpected(details);
+  const foreignKey = error.code === '23503' ? options.foreignKey : undefined;
+  return foreignKey === undefined ? CommonErrors.Unexpected(details) : foreignKey(details);
 }
 
 export function failed(

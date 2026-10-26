@@ -110,10 +110,7 @@ describe('CreateCustomer', () => {
       ctx,
     );
     expect(!bad.ok && bad.error.code).toBe('VALIDATION_FAILED');
-    const shape = await module.useCases.createCustomer.execute(
-      { displayName: 'x', source: 'nope' } as unknown as CreateCustomerInput,
-      ctx,
-    );
+    const shape = await module.useCases.createCustomer.execute({ displayName: '   ' }, ctx);
     expect(!shape.ok && shape.error.code).toBe('VALIDATION_FAILED');
     const gstin = await module.useCases.createCustomer.execute(
       { displayName: 'x', gstin: 'bad' },
@@ -135,6 +132,38 @@ describe('CreateCustomer', () => {
       context({ organizationId: null }),
     );
     expect(!noOrg.ok && noOrg.error.code).toBe('FORBIDDEN');
+  });
+});
+
+describe('input validation at the use-case boundary', () => {
+  it('refuses malformed input from any caller with VALIDATION_FAILED, before storage sees it', async () => {
+    const notAnId = 'not-a-uuid';
+    const shopper = context({ organizationId: null, permissions: [] });
+    const results = [
+      await module.useCases.updateCustomer.execute(
+        { customerId: notAnId, version: 1, displayName: 'x' },
+        ctx,
+      ),
+      await module.useCases.deleteCustomer.execute({ customerId: notAnId, version: 1 }, ctx),
+      await module.useCases.addAddress.execute(
+        { customerId: notAnId, line1: '1 MG Road', city: 'Pune' },
+        ctx,
+      ),
+      await module.useCases.tagCustomer.execute({ customerId: notAnId, add: ['vip'] }, ctx),
+      await module.useCases.addNote.execute({ customerId: notAnId, note: 'called' }, ctx),
+      await module.useCases.mergeCustomers.execute({ survivorId: notAnId, loserIds: [] }, ctx),
+      await module.useCases.findDuplicates.execute({ limit: 0 }, ctx),
+      await module.useCases.importCustomers.execute({ csv: '', mode: 'preview' }, ctx),
+      await module.useCases.exportCustomers.execute({ search: 'x'.repeat(101) }, ctx),
+      await module.queries.getCustomer360.execute({ customerId: notAnId }, ctx),
+      await module.queries.listCustomers.execute({ limit: 1000 }, ctx),
+      await module.useCases.startLinkVerification.execute({ contact: 'ab' }, shopper),
+      await module.useCases.linkByInvoiceQr.execute({ customerId: notAnId }, shopper),
+    ];
+    expect(results.map((r) => !r.ok && r.error.code)).toEqual(
+      results.map(() => 'VALIDATION_FAILED'),
+    );
+    expect(module.fakes.sender.sent).toEqual([]);
   });
 });
 
@@ -504,6 +533,22 @@ describe('import and export', () => {
     );
     const tooMany = await tiny.useCases.exportCustomers.execute({}, ctx);
     expect(!tooMany.ok && tooMany.error.code).toBe('CUSTOMER_EXPORT_TOO_LARGE');
+  });
+
+  it('exports formula-like text so spreadsheets show it as text, and imports it back unchanged', async () => {
+    const formula = await create({ displayName: '=1+2', phone: '9876543210', tags: ['-vip'] });
+    const exported = unwrapOrThrow(await module.useCases.exportCustomers.execute({}, ctx));
+    const line = exported.csv.trimEnd().split('\r\n')[1] ?? '';
+    expect(line.startsWith("'=1+2,+919876543210,")).toBe(true);
+    expect(line).toContain(",'-vip,");
+    const preview = unwrapOrThrow(
+      await module.useCases.importCustomers.execute({ csv: exported.csv, mode: 'preview' }, ctx),
+    );
+    expect(preview.mode === 'preview' && preview.rows[0]).toMatchObject({
+      action: 'update',
+      displayName: '=1+2',
+      matchedCustomerId: formula.id,
+    });
   });
 });
 

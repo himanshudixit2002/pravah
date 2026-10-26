@@ -23,8 +23,10 @@ async function swallowOk<T>(promise: AsyncResult<T>): AsyncResult<void> {
 
 /**
  * Keeps `customer_stats` in step with sales. Each handler is idempotent on its own (balances are keyed
- * by invoice; payments carry `remaining`; credit notes are keyed by id), and the dispatcher's processed
- * store makes redelivery a no-op on top. Invoices without a customer are ignored.
+ * by invoice; payments carry `remaining`; credit notes are keyed by id) and tolerates reordering: a
+ * retried payment, credit note or void may land before its issue (ADR-0004). The dispatcher's processed
+ * store makes redelivery a no-op on top. Invoices without a customer are ignored; a refused fact fails
+ * the handler so the worker retries it.
  */
 export function createSalesStatsHandlers(
   stats: CustomerStatsRepository,

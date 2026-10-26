@@ -1,5 +1,6 @@
 import { ok, type AsyncResult, type CustomerId, type OrganizationId } from '@pravah/kernel';
 import { type AddressProps } from '../../domain/address';
+import { CustomerErrors } from '../../domain/errors';
 import { type AddressRepository } from '../../domain/ports';
 import { TABLES, type SupabaseLike } from './client';
 import { failed } from './errors';
@@ -29,7 +30,8 @@ export class SupabaseAddressRepository implements AddressRepository {
         is_default: row.is_default,
       })
       .select(ADDRESS_COLUMNS);
-    if (error) return failed(error);
+    // `(customer_id, organization_id)` references the customer: another tenant's id is "not found".
+    if (error) return failed(error, { foreignKey: CustomerErrors.NotFound });
     const rows = parseRows(AddressRowSchema, data);
     if (!rows.ok) return rows;
     const inserted = rows.value[0];

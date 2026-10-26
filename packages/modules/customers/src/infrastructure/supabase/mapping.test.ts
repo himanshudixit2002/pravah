@@ -40,6 +40,11 @@ describe('mapSupabaseError', () => {
         { unique: CustomerErrors.SegmentDuplicate },
       ).code,
     ).toBe('SEGMENT_DUPLICATE');
+    const foreignKey = { message: 'violates foreign key constraint', code: '23503' };
+    expect(mapSupabaseError(foreignKey).code).toBe('UNEXPECTED');
+    expect(mapSupabaseError(foreignKey, { foreignKey: CustomerErrors.NotFound }).code).toBe(
+      'CUSTOMER_NOT_FOUND',
+    );
     const unexpected = mapSupabaseError({ message: 'connection reset', details: 'socket' });
     expect(unexpected.code).toBe('UNEXPECTED');
     expect(unexpected.details).toEqual({ message: 'connection reset', pgDetails: 'socket' });
@@ -107,7 +112,7 @@ describe('FakeSupabase', () => {
       ids: new SequentialIdGenerator(),
       hasher: new WebCryptoOtpHasher(),
     });
-    const links = new SupabaseLinkVerificationRepository(db);
+    const links = new SupabaseLinkVerificationRepository(db, db.serviceClient());
     const result = await links.listLinkedBusinesses(asId('aaaaaaaa-0000-4000-8000-000000000001'));
     expect(!result.ok && result.error.code).toBe('UNAUTHENTICATED');
     const unknown = await db.rpc('customers_nope', {});

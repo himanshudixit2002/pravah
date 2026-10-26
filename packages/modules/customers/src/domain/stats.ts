@@ -32,6 +32,7 @@ export type CountedBalance = InvoiceBalance & {
   readonly issuedAt: Date;
 };
 
+/** Which invoice of which customer a fact is about; the first fact creates the balance from it. */
 export interface BalanceRef {
   readonly organizationId: OrganizationId;
   readonly invoiceId: InvoiceId;
@@ -85,6 +86,7 @@ export function openBalance(ref: BalanceRef, now: Date): InvoiceBalance {
   };
 }
 
+/** True for an issued, open invoice: voided or not-yet-issued balances count for nothing. */
 export function isCounted(balance: InvoiceBalance): balance is CountedBalance {
   return balance.status === 'open' && balance.grandTotalMinor !== null && balance.issuedAt !== null;
 }

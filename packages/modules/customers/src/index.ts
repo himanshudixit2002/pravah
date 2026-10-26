@@ -116,13 +116,18 @@ export { MAX_MERGE_LOSERS, planMerge, type MergePlan } from './domain/merge';
 export {
   creditedMinor,
   emptyStats,
+  isCounted,
+  openBalance,
   outstandingMinor,
+  paidMinor,
   recordCreditNote,
   recordIssued,
   recordPaid,
   recordPayment,
   recordVoided,
   summarizeBalances,
+  type BalanceRef,
+  type CountedBalance,
   type CustomerStats,
   type InvoiceBalance,
   type IssuedInput,
@@ -139,7 +144,9 @@ export {
   IMPORT_MAX_ROWS,
   applyImportUpdate,
   customerToExportRow,
+  fromSpreadsheetSafe,
   parseImportTable,
+  spreadsheetSafe,
   type ImportColumn,
   type ImportParse,
   type ImportRow,
@@ -151,6 +158,7 @@ export {
   MAX_OTP_ATTEMPTS,
   OTP_LENGTH,
   OTP_TTL_SECONDS,
+  capVerification,
   checkOtp,
   createLinkVerification,
   generateOtp,
@@ -241,8 +249,9 @@ export { GetCustomer360Query } from './application/queries/get-customer-360';
 export { ListSegmentsQuery } from './application/queries/list-segments';
 export { createSalesStatsHandlers } from './application/handlers/sales-stats-handlers';
 
-// Infrastructure
-export * from './infrastructure/__contracts__';
+// Infrastructure. The Vitest contract suites in `infrastructure/__contracts__` are not exported here:
+// importing this entry point must never load Vitest at runtime (wave-1 rule). Test code elsewhere gets
+// them from the test-only entry `@pravah/customers/testing` (the ADR-0085 pattern).
 export {
   createCustomersModule,
   createInMemoryCustomers,
@@ -289,6 +298,7 @@ export {
   FUNCTIONS as CUSTOMER_SQL_FUNCTIONS,
   TABLES as CUSTOMER_TABLES,
   asSupabaseLike,
+  type SupabaseClientInput,
   type SupabaseLike,
   type SupabaseResponse,
 } from './infrastructure/supabase/client';

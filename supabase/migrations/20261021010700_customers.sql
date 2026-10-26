@@ -808,12 +808,13 @@ begin
     end loop;
   end if;
   -- Later waves add tables that reference customers; repoint whichever exist (migration order free).
-  -- TODO(later-merge-repoint): tables keyed by customer (loyalty_accounts' primary key, counters) cannot
-  -- be repointed blindly; their owners should fold balances on CustomerMerged and leave this list.
+  -- Only plain references belong here. A table keyed by customer (one row per customer, such as loyalty
+  -- accounts or per-customer counters) would collide with the survivor's own row, and an immutable one
+  -- cannot be updated, so their owners fold the losers' rows when they consume CustomerMerged (ADR-0075).
   foreach v_table in array array[
       'public.quotations', 'public.sales_orders', 'public.invoices', 'public.credit_notes', 'public.invoice_payments',
-      'public.orders', 'public.claims', 'public.vouchers', 'public.draw_entries', 'public.loyalty_accounts',
-      'public.reviews', 'public.storefront_orders'] loop
+      'public.orders', 'public.claims', 'public.vouchers', 'public.draw_entries', 'public.reviews',
+      'public.storefront_orders'] loop
     if to_regclass(v_table) is not null and exists (
       select 1 from information_schema.columns
        where table_schema = split_part(v_table, '.', 1) and table_name = split_part(v_table, '.', 2) and column_name = 'customer_id') then

@@ -128,6 +128,46 @@ describe('StartLinkVerification', () => {
     );
     expect(!failed.ok && failed.error.code).toBe('UNEXPECTED');
   });
+
+  it('counts no-match probes toward the hourly limit and sends them nothing', async () => {
+    for (const probe of ['nobody@example.com', '9000000001']) {
+      const noMatch = await module.useCases.startLinkVerification.execute(
+        { contact: probe },
+        shopper,
+      );
+      expect(!noMatch.ok && noMatch.error.code).toBe('LINK_NO_MATCH');
+    }
+    expect(module.fakes.sender.sent).toEqual([]);
+    await start('9876543210');
+    const fourth = await module.useCases.startLinkVerification.execute(
+      { contact: '9876543210' },
+      shopper,
+    );
+    expect(!fourth.ok && fourth.error.code).toBe('LINK_RATE_LIMITED');
+  });
+
+  it('caps the code lifetime and attempts whatever the configuration asks for', async () => {
+    const generous = createInMemoryCustomers({
+      clock: harness.clock,
+      ids: new SequentialIdGenerator(),
+      random: harness.random,
+      config: { otpTtlSeconds: 24 * 60 * 60, maxOtpAttempts: 1000 },
+    });
+    unwrapOrThrow(
+      await generous.useCases.createCustomer.execute(
+        { displayName: 'Ravi', phone: '9876543210' },
+        business(ORG_A, WELL_KNOWN.ownerA),
+      ),
+    );
+    const started = unwrapOrThrow(
+      await generous.useCases.startLinkVerification.execute({ contact: '9876543210' }, shopper),
+    );
+    expect(new Date(started.expiresAt).getTime() - harness.clock.now().getTime()).toBe(
+      10 * 60 * 1000,
+    );
+    expect(started.maxAttempts).toBe(5);
+    expect(generous.fakes.sender.sent[0]?.message.expiresAt).toEqual(new Date(started.expiresAt));
+  });
 });
 
 describe('ConfirmLinkVerification', () => {

@@ -1,5 +1,3 @@
-import { type SupabaseClient } from '@supabase/supabase-js';
-
 /** What a query or RPC resolves to. `data` is untyped on purpose: rows are validated with Zod. */
 export interface SupabaseResponse {
   readonly data: unknown;
@@ -35,10 +33,22 @@ export interface SupabaseLike {
   rpc(fn: string, args?: Record<string, unknown>): PromiseLike<SupabaseResponse>;
 }
 
-/** The real client is structurally richer than `SupabaseLike`; this is the one place that bridges them. */
-export function asSupabaseLike(client: SupabaseClient): SupabaseLike {
-  const bridge: unknown = client;
-  return bridge as SupabaseLike;
+/**
+ * What `asSupabaseLike` accepts: a real `SupabaseClient` (or anything shaped like `SupabaseLike`). The
+ * parameter types are `never` on purpose: a real client is assignable without TypeScript instantiating
+ * its query-builder generics, which are too deep to compare structurally (TS2589).
+ */
+export interface SupabaseClientInput {
+  from(relation: never): unknown;
+  rpc(fn: never, args?: never): unknown;
+}
+
+/**
+ * The one place that bridges the real client to `SupabaseLike`, by assertion: `adapters.test.ts` builds
+ * the module over a real `createClient(...)` and proves it exposes exactly the chain the adapters use.
+ */
+export function asSupabaseLike(client: SupabaseClientInput): SupabaseLike {
+  return client as SupabaseLike;
 }
 
 export const TABLES = {

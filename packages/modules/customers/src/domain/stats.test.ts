@@ -1,7 +1,8 @@
-import { asId, type InvoiceId } from '@pravah/kernel';
+import { asId } from '@pravah/kernel';
 import { WELL_KNOWN, money } from '@pravah/testing';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { type InvoiceId } from './types';
 import {
   creditedMinor,
   emptyStats,

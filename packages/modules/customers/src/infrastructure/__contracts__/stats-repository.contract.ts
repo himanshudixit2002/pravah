@@ -86,15 +86,99 @@ export const statsRepositoryContract: ContractSuite<CustomersAdapterBundle> = (f
     expect(voided.visitCount).toBe(1);
     expect(voided.lifetimeSpend.amount).toBe(45_000n);
     expect(voided.lastPurchaseAt).toEqual(new Date('2026-03-01T00:00:00.000Z'));
-    // A fact about an unknown invoice is ignored, not an error.
+    // A fact about an invoice whose issue has not arrived yet is kept, but counts for nothing.
     const unknown = unwrapOrThrow(
       await b.stats.recordInvoicePaid({ ...ref, invoiceId: b.ids.next() }),
     );
     expect(unknown.visitCount).toBe(1);
+    expect(unknown.outstanding.amount).toBe(15_000n);
     const many = unwrapOrThrow(await b.stats.getMany(ORG_A, [ravi.id, b.ids.next()]));
     expect(many.map((s) => s.customerId)).toEqual([ravi.id]);
     expect(unwrapOrThrow(await b.stats.getMany(ORG_B, [ravi.id]))).toEqual([]);
     expect(unwrapOrThrow(await b.stats.get(ORG_B, ravi.id))).toBeNull();
+  });
+
+  it('accepts facts in any order: whichever arrives first creates the balance (ADR-0004)', async () => {
+    const b = await factory();
+    const ravi = await insertCustomer(b, ORG_A, 'Ravi', { phone: '9876543210' });
+    const ref = { organizationId: ORG_A, customerId: ravi.id };
+    const late = b.ids.next<'InvoiceId'>();
+    const voidedFirst = b.ids.next<'InvoiceId'>();
+    // A payment and a credit note retried ahead of their invoice's issue count for nothing yet.
+    const early = unwrapOrThrow(
+      await b.stats.recordInvoicePayment({ ...ref, invoiceId: late, remaining: inr(20_000) }),
+    );
+    expect(early.visitCount).toBe(0);
+    expect(early.outstanding.amount).toBe(0n);
+    unwrapOrThrow(
+      await b.stats.recordCreditNote({
+        ...ref,
+        invoiceId: late,
+        creditNoteId: 'cn-early',
+        total: inr(5_000),
+      }),
+    );
+    const issued = unwrapOrThrow(
+      await b.stats.recordInvoiceIssued({
+        ...ref,
+        invoiceId: late,
+        grandTotal: inr(50_000),
+        issuedAt: new Date('2026-03-01T00:00:00.000Z'),
+      }),
+    );
+    expect(issued.visitCount).toBe(1);
+    expect(issued.lifetimeSpend.amount).toBe(45_000n);
+    expect(issued.outstanding.amount).toBe(15_000n);
+    // A void delivered before its issue keeps the invoice out for good.
+    unwrapOrThrow(await b.stats.recordInvoiceVoided({ ...ref, invoiceId: voidedFirst }));
+    const after = unwrapOrThrow(
+      await b.stats.recordInvoiceIssued({
+        ...ref,
+        invoiceId: voidedFirst,
+        grandTotal: inr(9_000),
+        issuedAt: new Date('2026-03-09T00:00:00.000Z'),
+      }),
+    );
+    expect(after.visitCount).toBe(1);
+    expect(after.lifetimeSpend.amount).toBe(45_000n);
+    expect(after.lastPurchaseAt).toEqual(new Date('2026-03-01T00:00:00.000Z'));
+  });
+
+  it('refuses facts about customers the organization lacks and invoices another one holds', async () => {
+    const b = await factory();
+    const ravi = await insertCustomer(b, ORG_A, 'Ravi', { phone: '9876543210' });
+    const inB = await insertCustomer(b, ORG_B, 'Ravi B', { phone: '9876543210' });
+    const invoice = b.ids.next<'InvoiceId'>();
+    const unknown = await b.stats.recordInvoicePaid({
+      organizationId: ORG_A,
+      customerId: b.ids.next(),
+      invoiceId: invoice,
+    });
+    expect(!unknown.ok && unknown.error.code).toBe('CUSTOMER_NOT_FOUND');
+    // B's customer, named in a fact about A, is not A's customer.
+    const foreign = await b.stats.recordInvoicePaid({
+      organizationId: ORG_A,
+      customerId: inB.id,
+      invoiceId: invoice,
+    });
+    expect(!foreign.ok && foreign.error.code).toBe('CUSTOMER_NOT_FOUND');
+    unwrapOrThrow(
+      await b.stats.recordInvoiceIssued({
+        organizationId: ORG_A,
+        customerId: ravi.id,
+        invoiceId: invoice,
+        grandTotal: inr(1_000),
+        issuedAt: b.clock.now(),
+      }),
+    );
+    const hijack = await b.stats.recordInvoiceVoided({
+      organizationId: ORG_B,
+      customerId: inB.id,
+      invoiceId: invoice,
+    });
+    expect(!hijack.ok && hijack.error.code).toBe('CONFLICT');
+    expect(unwrapOrThrow(await b.stats.get(ORG_A, ravi.id))?.visitCount).toBe(1);
+    expect(unwrapOrThrow(await b.stats.get(ORG_B, inB.id))).toBeNull();
   });
 
   it('lands facts about a merged customer on the survivor', async () => {

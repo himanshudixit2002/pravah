@@ -248,8 +248,12 @@ export interface SupabaseCustomersOptions {
 }
 
 /**
- * Production wiring over supabase-js clients (`asSupabaseLike`): the caller's session for everything RLS
- * guards, the service role for the worker-side stats writes and the two server-only linking writes.
+ * Production wiring over supabase-js clients (`asSupabaseLike`). `client` carries the caller's trust: a
+ * member's or customer's session in the apps (RLS applies to every read and write), the service role in
+ * the event worker, whose stats handlers call `customers_record_sales_fact` (granted to the service role
+ * only). `serviceClient` serves exactly the two writes whose inputs a user must not choose: storing a link
+ * code's hash and linking from an invoice QR (ADR-0074). The Supabase adapters never publish events: the
+ * SQL functions append them to the outbox (ADR-0051), so no publisher is wired here.
  */
 export function createSupabaseCustomers(options: SupabaseCustomersOptions): CustomersModule {
   const db = options.client;

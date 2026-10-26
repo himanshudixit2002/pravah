@@ -32,10 +32,11 @@ export async function startVerification(
   });
   const started = await deps.links.start(verification);
   if (!started.ok) return started;
+  // The stored expiry, which the store caps at OTP_TTL_SECONDS whatever the configuration asked for.
   const sent = await deps.sender.sendOtp({
     contact,
     otp,
-    expiresAt: verification.expiresAt,
+    expiresAt: started.value.expiresAt,
     purpose: 'link',
   });
   if (!sent.ok) return sent;

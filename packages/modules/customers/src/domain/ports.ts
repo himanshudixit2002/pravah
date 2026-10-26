@@ -144,7 +144,9 @@ export interface CreditNoteFact extends InvoiceRefFact {
 
 /**
  * Port over `customer_stats` and `customer_invoice_balances`. The `record*` methods are the units of work
- * the sales event handlers call; each is idempotent and re-sums the customer's stats row.
+ * the sales event handlers call; each is idempotent, independent of delivery order (ADR-0004) and
+ * re-sums the customer's stats row. A fact naming a customer the organization lacks is
+ * `CustomerErrors.NotFound`; one about an invoice another organization holds is `CommonErrors.Conflict`.
  */
 export interface CustomerStatsRepository {
   get(organizationId: OrganizationId, customerId: CustomerId): AsyncResult<CustomerStats | null>;

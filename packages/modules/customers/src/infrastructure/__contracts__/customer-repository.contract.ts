@@ -344,6 +344,39 @@ export const customerRepositoryContract: ContractSuite<CustomersAdapterBundle> =
     expect(!missing.ok && missing.error.code).toBe('CUSTOMER_NOT_FOUND');
   });
 
+  it('refuses a merge planned from rows that changed since, instead of overwriting the edit', async () => {
+    const b = await factory();
+    const survivor = await insertCustomer(b, ORG_A, 'Ravi', { phone: '9876543210' });
+    const loser = await insertCustomer(b, ORG_A, 'Ravi K', { email: 'ravi@example.com' });
+    const plan = unwrapOrThrow(planMerge(survivor.snapshot(), [loser.snapshot()]));
+    expect(plan.expectedVersions).toEqual({ [survivor.id]: 1, [loser.id]: 1 });
+    // A colleague changes the survivor's phone between planning and merging.
+    expect(survivor.update({ phone: '9876543299' }, b.clock.now()).ok).toBe(true);
+    unwrapOrThrow(await b.customers.save(survivor));
+    b.bus.clear();
+    const stale = await b.customers.merge(plan, { actorId: USER_1 });
+    expect(!stale.ok && stale.error.code).toBe('CONFLICT');
+    const kept = unwrapOrThrow(await b.customers.findById(ORG_A, survivor.id));
+    expect(kept?.snapshot()).toMatchObject({ phone: '+919876543299', version: 2 });
+    expect(unwrapOrThrow(await b.customers.findById(ORG_A, loser.id))?.status).toBe('active');
+    expect(b.bus.ofName('CustomerMerged')).toEqual([]);
+    // Replanned from the current rows, the merge goes through; a loser named twice is merged once.
+    const fresh = unwrapOrThrow(
+      planMerge(present(kept, 'survivor').snapshot(), [loser.snapshot()]),
+    );
+    const merged = unwrapOrThrow(
+      await b.customers.merge({ ...fresh, loserIds: [loser.id, loser.id] }, { actorId: USER_1 }),
+    );
+    expect(merged.snapshot()).toMatchObject({
+      phone: '+919876543299',
+      email: 'ravi@example.com',
+      version: 3,
+    });
+    expect(b.bus.ofName('CustomerMerged').map((e) => e.payload.mergedCustomerIds)).toEqual([
+      [loser.id],
+    ]);
+  });
+
   it('maps linked customers to users', async () => {
     const b = await factory();
     const linked = await insertCustomer(b, ORG_A, 'Linked', { phone: '9876543210' });

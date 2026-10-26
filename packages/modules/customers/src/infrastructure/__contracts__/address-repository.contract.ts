@@ -43,4 +43,25 @@ export const addressRepositoryContract: ContractSuite<CustomersAdapterBundle> = 
     ).toEqual([true]);
     expect(unwrapOrThrow(await b.addresses.listForCustomer(ORG_B, ravi.id))).toEqual([]);
   });
+
+  it('never attaches an address to a customer of another organization', async () => {
+    const b = await factory();
+    const inB = await insertCustomer(b, ORG_B, 'Ravi B', { phone: '9876543210' });
+    const smuggled = unwrapOrThrow(
+      createAddress({
+        id: b.ids.next(),
+        customerId: inB.id,
+        organizationId: ORG_A,
+        actorId: USER_1,
+        now: b.clock.now(),
+        line1: '1 MG Road',
+        city: 'Pune',
+        isDefault: true,
+      }),
+    );
+    const refused = await b.addresses.insert(smuggled);
+    expect(!refused.ok && refused.error.code).toBe('CUSTOMER_NOT_FOUND');
+    expect(unwrapOrThrow(await b.addresses.listForCustomer(ORG_A, inB.id))).toEqual([]);
+    expect(unwrapOrThrow(await b.addresses.listForCustomer(ORG_B, inB.id))).toEqual([]);
+  });
 };

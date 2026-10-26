@@ -7,9 +7,10 @@ import {
   type EventEnvelope,
   type EventMeta,
 } from '@pravah/events';
-import { SequentialIdGenerator, unwrapOrThrow, type CustomerId } from '@pravah/kernel';
+import { SequentialIdGenerator, asId, unwrapOrThrow, type CustomerId } from '@pravah/kernel';
 import { WELL_KNOWN, createTestHarness, type TestHarness } from '@pravah/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { Customer } from '../../domain/customer';
 import { createInMemoryCustomers, type InMemoryCustomers } from '../../infrastructure/factories';
 
 const ORG = WELL_KNOWN.organizationA;
@@ -61,17 +62,45 @@ function issued(
   );
 }
 
+function voided(invoiceId: string, total: number): EventEnvelope {
+  return InvoiceVoided.create(
+    {
+      organizationId: ORG,
+      invoiceId,
+      customerId: CUSTOMER,
+      reason: 'mistake',
+      voidedAt: harness.clock.now().toISOString(),
+      grandTotal: inr(total),
+    },
+    meta(),
+  );
+}
+
 async function stats() {
   return unwrapOrThrow(await module.fakes.stats.get(ORG, CUSTOMER));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   harness = createTestHarness();
   module = createInMemoryCustomers({
     clock: harness.clock,
     ids: new SequentialIdGenerator(),
     publisher: harness.bus,
   });
+  // Sales only bills customers the organization recorded.
+  const customer = unwrapOrThrow(
+    Customer.create({
+      id: CUSTOMER,
+      organizationId: ORG,
+      source: 'manual',
+      actorId: WELL_KNOWN.ownerA,
+      now: harness.clock.now(),
+      eventId: eventIds.next(),
+      displayName: 'Ravi',
+    }),
+  );
+  unwrapOrThrow(await module.fakes.customers.insert(customer));
+  harness.bus.clear();
   harness.subscribe(module.handlers);
 });
 
@@ -81,19 +110,7 @@ describe('sales stats handlers', () => {
     expect(await stats()).toMatchObject({ visitCount: 1 });
     expect((await stats())?.lifetimeSpend.amount).toBe(50_000n);
     expect((await stats())?.outstanding.amount).toBe(50_000n);
-    await harness.bus.publish([
-      InvoiceVoided.create(
-        {
-          organizationId: ORG,
-          invoiceId: INVOICE_1,
-          customerId: CUSTOMER,
-          reason: 'mistake',
-          voidedAt: harness.clock.now().toISOString(),
-          grandTotal: inr(50_000),
-        },
-        meta(),
-      ),
-    ]);
+    await harness.bus.publish([voided(INVOICE_1, 50_000)]);
     const after = await stats();
     expect(after).toMatchObject({ visitCount: 0, firstPurchaseAt: null, lastPurchaseAt: null });
     expect(after?.lifetimeSpend.amount).toBe(0n);
@@ -174,5 +191,25 @@ describe('sales stats handlers', () => {
       'CreditNoteIssued',
     ]);
     expect(new Set(module.handlers.map((h) => h.name)).size).toBe(5);
+  });
+
+  it('tolerates reordering: a void that arrives before its issue keeps the invoice out (ADR-0004)', async () => {
+    await harness.bus.publish([voided(INVOICE_1, 50_000)]);
+    expect(await stats()).toMatchObject({ visitCount: 0 });
+    await harness.bus.publish([issued(INVOICE_1, 50_000), issued(INVOICE_2, 30_000)]);
+    const after = await stats();
+    expect(after?.visitCount).toBe(1);
+    expect(after?.lifetimeSpend.amount).toBe(30_000n);
+    expect(after?.outstanding.amount).toBe(30_000n);
+    expect(harness.bus.reports.every((r) => r.allSucceeded)).toBe(true);
+  });
+
+  it('fails a fact about a customer the organization never recorded, so the worker retries it', async () => {
+    const stranger = asId<'CustomerId'>('cccccccc-0000-4000-8000-0000000000ff');
+    await harness.bus.publish([issued(INVOICE_1, 10_000, stranger)]);
+    const outcome = harness.bus.reports.at(-1)?.outcomes[0];
+    expect(outcome?.status).toBe('failed');
+    expect(outcome?.errorCode).toBe('CUSTOMER_NOT_FOUND');
+    expect(await stats()).toBeNull();
   });
 });
