@@ -1,0 +1,29 @@
+# Shell smoke test: cold start as a visitor, the public home, the sign-in form and its validation.
+# Needs no backend. Run on an emulator with the development build installed:
+#   maestro test apps/mobile/.maestro/smoke.yaml
+appId: in.pravah.app
+name: Shell smoke
+tags:
+  - smoke
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: public-home-screen
+    timeout: 20000
+- tapOn:
+    id: public-home-sign-in
+- assertVisible:
+    id: sign-in-screen
+- tapOn:
+    id: sign-in-phone
+- inputText: '98765'
+- tapOn:
+    id: sign-in-submit
+- assertVisible: 'Enter a valid 10-digit mobile number.'
+- tapOn: 'Email'
+- assertVisible: 'Email address'
+- tapOn: 'Browse without signing in'
+- assertVisible:
+    id: public-home-screen

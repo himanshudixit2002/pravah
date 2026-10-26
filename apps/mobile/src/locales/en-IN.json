@@ -1,0 +1,240 @@
+{
+  "app": {
+    "name": "Pravah",
+    "tagline": "Shop local, claim rewards, run your business"
+  },
+  "common": {
+    "retry": "Try again",
+    "cancel": "Cancel",
+    "continue": "Continue",
+    "close": "Close",
+    "back": "Back",
+    "loading": "Loading",
+    "notNow": "Not now",
+    "done": "Done",
+    "signIn": "Sign in",
+    "signOut": "Sign out",
+    "openSettings": "Open settings",
+    "comingInThisBuild": "Coming in this build"
+  },
+  "offline": {
+    "title": "You are offline",
+    "description": "Showing saved data. Changes need a connection."
+  },
+  "errors": {
+    "title": "Something went wrong",
+    "code": "Error code: {{code}}",
+    "UNEXPECTED": "Something went wrong. Please try again.",
+    "NETWORK": "Could not reach Pravah. Check your connection and try again.",
+    "NOT_FOUND": "We could not find that.",
+    "FORBIDDEN": "You do not have permission to do this.",
+    "UNAUTHENTICATED": "Please sign in to continue.",
+    "VALIDATION_FAILED": "Some details are not valid. Please check and try again.",
+    "CONFLICT": "This changed while you were looking at it. Refresh and try again.",
+    "LIMIT_EXCEEDED": "Your plan limit has been reached.",
+    "FEATURE_NOT_IN_PLAN": "Your plan does not include this feature.",
+    "INVALID_STATE_TRANSITION": "This action is not possible right now.",
+    "DUPLICATE_REQUEST": "This was already done.",
+    "INVALID_CREDENTIALS": "The details you entered are not correct.",
+    "OTP_INVALID": "That code is not correct.",
+    "OTP_EXPIRED": "That code has expired. Request a new one.",
+    "MFA_CODE_INVALID": "That authenticator code is not correct.",
+    "RATE_LIMITED": "Too many attempts. Wait a minute and try again.",
+    "SESSION_MISSING": "Your session ended. Please sign in again.",
+    "ACCOUNT_DELETED": "This account has been deleted.",
+    "EMAIL_NOT_CONFIRMED": "Confirm your email address, then sign in.",
+    "AUTH_PROVIDER": "Sign-in is not available right now. Please try again shortly.",
+    "ORGANIZATION_NOT_FOUND": "That business could not be found.",
+    "ORGANIZATION_CLOSED": "That business has closed its account.",
+    "MEMBERSHIP_NOT_FOUND": "You are no longer a member of that business.",
+    "INVITE_INVALID": "This invite has expired or was meant for someone else.",
+    "SUBSCRIPTION_PAST_DUE": "The business subscription payment is overdue.",
+    "MFA_FACTOR_NOT_FOUND": "No authenticator is set up for this account. Sign out and sign in again."
+  },
+  "auth": {
+    "signIn": {
+      "title": "Welcome to Pravah",
+      "subtitle": "Sign in to see your vouchers, purchases and rewards from every shop.",
+      "methodLabel": "Sign-in method",
+      "methodPhone": "Phone",
+      "methodEmail": "Email",
+      "phoneLabel": "Mobile number",
+      "phonePlaceholder": "98765 43210",
+      "phoneHelp": "We will send a 6-digit code by SMS.",
+      "phoneInvalid": "Enter a valid 10-digit mobile number.",
+      "emailLabel": "Email address",
+      "emailPlaceholder": "you@example.com",
+      "emailHelp": "We will email you a 6-digit code.",
+      "emailInvalid": "Enter a valid email address.",
+      "submit": "Send code",
+      "sending": "Sending code",
+      "browseAsGuest": "Browse without signing in"
+    },
+    "verify": {
+      "title": "Enter the code",
+      "subtitle": "We sent a 6-digit code to {{destination}}.",
+      "codeLabel": "6-digit code",
+      "submit": "Verify",
+      "verifying": "Verifying",
+      "resend": "Resend code",
+      "resendIn": "Resend code in {{seconds}} s",
+      "resent": "A new code is on its way.",
+      "change": "Use a different number or email",
+      "expired": "Start again to get a new code."
+    },
+    "twoFactor": {
+      "title": "Two-step verification",
+      "subtitle": "Enter the 6-digit code from your authenticator app.",
+      "codeLabel": "Authenticator code",
+      "submit": "Verify",
+      "signOut": "Sign out"
+    }
+  },
+  "mode": {
+    "label": "Mode",
+    "customer": "Customer",
+    "business": "Business",
+    "businessUnavailable": "Business mode appears once you join or create a business.",
+    "switched": "Switched to {{mode}} mode"
+  },
+  "organizations": {
+    "switcherTitle": "Your businesses",
+    "switcherEmpty": "You are not part of any business yet.",
+    "current": "Current business",
+    "role": "Role: {{role}}",
+    "switch": "Switch business",
+    "loadFailed": "Could not load your businesses."
+  },
+  "pushPrompt": {
+    "title": "Never miss a reward",
+    "description": "Get notified when you earn a voucher, a claim is approved or a draw is about to start.",
+    "enable": "Turn on notifications",
+    "denied": "Notifications are off for Pravah. You can turn them on in system settings."
+  },
+  "scanner": {
+    "permissionTitle": "Camera access needed",
+    "permissionDescription": "Pravah uses the camera only to scan QR codes and barcodes.",
+    "grant": "Allow camera",
+    "torchOn": "Turn on flashlight",
+    "torchOff": "Turn off flashlight",
+    "hint": "Point the camera at a QR code or barcode",
+    "label": "Code scanner",
+    "notPravahCode": "This code is not a Pravah link.",
+    "manualEntry": "Enter code manually",
+    "productNotFound": "No product in your catalog has this barcode."
+  },
+  "tabs": {
+    "customer": {
+      "home": "Home",
+      "wallet": "Wallet",
+      "scan": "Scan",
+      "purchases": "Purchases",
+      "profile": "Profile"
+    },
+    "business": {
+      "today": "Today",
+      "billing": "Billing",
+      "scan": "Scan",
+      "orders": "Orders",
+      "more": "More"
+    }
+  },
+  "placeholders": {
+    "publicHome": {
+      "title": "Discover local businesses",
+      "description": "Search shops, see live offers and recent winners. The marketplace arrives in the next build."
+    },
+    "storefront": {
+      "title": "Storefront",
+      "description": "Products, offers and reviews for {{slug}} arrive in the next build."
+    },
+    "product": {
+      "title": "Product",
+      "description": "Gallery, variants and ordering arrive in the next build."
+    },
+    "draw": {
+      "title": "Lucky draw",
+      "description": "Countdown, live reveal and winners arrive in the next build."
+    },
+    "drawVerify": {
+      "title": "Verify a draw",
+      "description": "Provably fair verification arrives in the next build."
+    },
+    "search": {
+      "title": "Search",
+      "description": "Search across businesses, products and offers arrives in the next build."
+    },
+    "customerHome": {
+      "title": "Home",
+      "description": "Followed businesses, expiring vouchers and upcoming draws arrive in the next build."
+    },
+    "wallet": {
+      "title": "Wallet",
+      "description": "Your vouchers and coupons from every business arrive in the next build."
+    },
+    "customerScan": {
+      "title": "Scan",
+      "description": "Scan an invoice QR to claim rewards. Pravah links open right away."
+    },
+    "purchases": {
+      "title": "Purchases",
+      "description": "Invoices and orders from every business arrive in the next build."
+    },
+    "today": {
+      "title": "Today",
+      "description": "Sales, alerts and quick actions arrive in the next build."
+    },
+    "billing": {
+      "title": "Billing",
+      "description": "Quick invoices and point of sale arrive in the next build."
+    },
+    "businessScan": {
+      "title": "Scan",
+      "description": "Scan a customer voucher to redeem it. Pravah links open right away."
+    },
+    "orders": {
+      "title": "Orders",
+      "description": "The order board with live status arrives in the next build."
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "account": "Account",
+    "signedInAs": "Signed in as {{contact}}",
+    "language": "Language",
+    "theme": "Appearance",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "notifications": "Notifications",
+    "notificationsOn": "Notifications are on",
+    "signOut": "Sign out",
+    "signingOut": "Signing out",
+    "version": "Version {{version}}"
+  },
+  "invite": {
+    "title": "Join a business",
+    "description": "You have been invited to join a business on Pravah as a team member.",
+    "accept": "Accept invite",
+    "accepting": "Joining",
+    "accepted": "You have joined the business.",
+    "signInFirst": "Sign in with the phone number or email the invite was sent to, then open the link again."
+  },
+  "notFound": {
+    "title": "Page not found",
+    "description": "This link does not lead anywhere in the app.",
+    "goHome": "Go to home"
+  },
+  "errorBoundary": {
+    "title": "This screen ran into a problem",
+    "description": "The error was recorded. Try again, or go back and continue."
+  },
+  "languages": {
+    "en-IN": "English",
+    "hi-IN": "हिन्दी"
+  },
+  "notifications": {
+    "channelGeneral": "Updates",
+    "channelUrgent": "Important alerts"
+  }
+}
