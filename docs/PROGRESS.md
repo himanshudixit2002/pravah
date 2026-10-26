@@ -55,7 +55,7 @@ Status values: done, in progress, not started, blocked.
 | 27 | Web: platform admin console | not started | | |
 | 28 | Mobile: customer mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-customer-status.md` if it exists |
 | 29 | Mobile: business mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-business-status.md` if it exists |
-| 30 | Documentation | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/docs-status.md` if it exists, then finish |
+| 30 | Documentation | in progress | 800cae3 | phase 1 committed: link checker, six runbooks (restore drill tested), two guides, launch checklist, k6 script, ADR index, README run section. Phase 2 after the modules land: regenerate `docs/events.md` and `docs/erd.md`, refresh the HLD, guides for payment provider, rule condition/action, report and draw method, `docs/TODO.md`, clean-clone README check, final security audit and restore drill |
 | 31 | End-to-end verification | not started | | |
 
 ## Cross-cutting fixes
@@ -63,9 +63,11 @@ Status values: done, in progress, not started, blocked.
 - 76b1647: organizations, audit, identity-access and notifications no longer re-export Vitest contract suites from `src/index.ts`; they ship through test-only `@pravah/<module>/testing` entries (ADR-0085), guarded by an entry-points test.
 - 32cc713: `scripts/db-test.sh` fails when pgTAP reports a stale plan or prints no plan line.
 
+- Security (in progress): Supabase's default privileges grant every new `public` function and table to anon and authenticated, so functions revoked only from `public` stayed callable with the anon key (for example `org_set_plan_code`, `identity_finalize_deletion`, `notifications_enqueue`). The pgTAP harness now reproduces those default privileges (`supabase/test-harness/auth-stub.sql`), which fails seven finished modules (identity-access, organizations, billing-plans, notifications, customers, catalog, inventory); a fix agent is revoking by name with grant-matrix tests and adding `scripts/audit-grants.sh`.
+
 ## Blocked
 
-Nothing yet.
+Nothing blocked. Open design notes from the docs review: the root `tsconfig.scripts.json` extends `@pravah/config`, which the root package does not depend on (fix with the seed item's workspace install); adding a new notification channel type needs core edits in notifications (the SPEC wants a plug-in point); the tax port accepts only Indian GST state codes.
 
 ## Log
 
