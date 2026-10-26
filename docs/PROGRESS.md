@@ -34,15 +34,15 @@ Status values: done, in progress, not started, blocked.
 | 6 | marketplace module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/marketplace-status.md` if it exists, audit against the brief, finish, run its checks |
 | 7 | reporting module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/reporting-status.md` if it exists, audit against the brief, finish, run its checks |
 | 8 | platform-admin module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/platform-admin-status.md` if it exists, audit against the brief, finish, run its checks |
-| 9 | payments module | not started | | |
-| 10 | rewards module | not started | | |
-| 11 | reviews module | not started | | |
-| 12 | orders-fulfillment module | not started | | |
-| 13 | engagement module | not started | | |
+| 9 | payments module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/payments-status.md` if it exists, finish, run its checks once its dependencies are committed |
+| 10 | rewards module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/rewards-status.md` if it exists, finish, run its checks once its dependencies are committed |
+| 11 | reviews module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/reviews-status.md` if it exists, finish, run its checks once its dependencies are committed |
+| 12 | orders-fulfillment module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/orders-fulfillment-status.md` if it exists, finish, run its checks once its dependencies are committed |
+| 13 | engagement module | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/engagement-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 14 | Web shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/web-shell-status.md` if it exists, audit against the brief, finish, run its checks |
 | 15 | Mobile shell | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/mobile-shell-status.md` if it exists, audit against the brief, finish, run its checks |
 | 16 | Wire every module into both apps | not started | | |
-| 17 | Edge Functions, event worker, scheduled jobs | not started | | |
+| 17 | Edge Functions, event worker, scheduled jobs | in progress | | started early, domain first, against in-progress dependencies; read `docs/handoff/edge-functions-status.md` if it exists, finish, run its checks once its dependencies are committed |
 | 18 | Demo seed data | not started | | |
 | 19 | Web: sign-in, sign-up, onboarding | not started | | |
 | 20 | Web: public marketplace | not started | | |
