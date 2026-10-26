@@ -4,19 +4,22 @@ import {
   type NotificationsModule,
 } from '@pravah/notifications';
 import { withLimit } from '../jobs';
-import { createWorkerCustomers } from './customers';
+import { createWorkerMarketplace } from './marketplace';
 import { type ModuleRegistration, type WorkerServices } from './types';
 
 /**
- * notifications on the service role with the channel adapters the environment selects. Segment
- * audiences come from customers; followers (marketplace) and draw participants (engagement) keep
- * the module's empty in-memory lookups until those modules are wired (README, "Wiring status").
+ * notifications on the service role with the channel adapters the environment selects. The audience
+ * of an announcement comes from marketplace: its followers, or the segment recipients marketplace
+ * fixed at publish time (consent, linked account, weekly cap; ADR-0126), so notifications never
+ * widens it. Draw participants (engagement) keep the module's empty lookup until engagement is wired.
  */
 function createWorkerNotifications(services: WorkerServices): NotificationsModule {
+  const marketplace = createWorkerMarketplace(services);
   return createSupabaseNotifications({
     client: asSupabaseLike(services.supabase),
     ...services.messaging,
-    segments: createWorkerCustomers(services).lookups,
+    followers: marketplace.followerLookup,
+    segments: marketplace.segmentAudienceLookup,
     clock: services.platform.clock,
     ids: services.platform.ids,
     logger: services.platform.logger,

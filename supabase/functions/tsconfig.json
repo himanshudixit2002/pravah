@@ -20,6 +20,8 @@
       "@pravah/accounting": ["../../packages/modules/accounting/src/index.ts"],
       "@pravah/inventory": ["../../packages/modules/inventory/src/index.ts"],
       "@pravah/platform-admin": ["../../packages/modules/platform-admin/src/index.ts"],
+      "@pravah/purchasing": ["../../packages/modules/purchasing/src/index.ts"],
+      "@pravah/marketplace": ["../../packages/modules/marketplace/src/index.ts"],
       "@supabase/supabase-js": ["../../packages/modules/files/node_modules/@supabase/supabase-js"],
       "vitest": ["../../packages/events/node_modules/vitest"]
     }

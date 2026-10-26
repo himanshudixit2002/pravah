@@ -77,6 +77,10 @@ begin
       ('report_refresh', '45 18 * * *'),
       ('recurring_journals', '30 0 * * *'),
       ('low_stock_check', '30 * * * *'),
+      ('announcement_publish', '* * * * *'),
+      ('listing_refresh', '*/15 * * * *'),
+      ('recurring_expenses', '45 19 * * *'),
+      ('payables_reminders', '30 3 * * *'),
       ('account_deletions', '30 19 * * *'),
       ('audit_retention', '30 20 * * *'),
       ('storage_cleanup', '30 21 * * *')

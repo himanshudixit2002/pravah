@@ -33,7 +33,6 @@ export function createWorkerCustomers(services: WorkerServices): CustomersModule
 /**
  * Handlers: `customers.stats.*` keep `customer_stats` and invoice balances in step with
  * `InvoiceIssued`, `InvoicePaymentRecorded`, `InvoicePaid`, `InvoiceVoided` and `CreditNoteIssued`.
- * Its `lookups` also back notifications' segment audiences (see `notifications.ts`).
  */
 export const customersRegistration: ModuleRegistration = {
   module: 'customers',

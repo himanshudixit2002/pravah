@@ -83,6 +83,9 @@ describe('the service-role client', () => {
       '/rest/v1/rpc/reporting_refresh',
       '/rest/v1/rpc/reporting_claim_due_schedules',
       '/rest/v1/rpc/inventory_check_low_stock',
+      '/rest/v1/rpc/purchasing_due_recurring_expenses',
+      '/rest/v1/rpc/purchasing_remind_payables_due',
+      '/rest/v1/rpc/marketplace_refresh_stale',
       '/rest/v1/recurring_journals',
     ]) {
       expect(paths).toContain(workerOnly);
@@ -122,6 +125,7 @@ describe('the service-role client', () => {
     expect(report.outcomes.map((o) => o.handlerName).sort()).toEqual([
       'audit.onSubscriptionChanged',
       'billing-plans.invalidate-entitlements',
+      'marketplace.subscriptionChanged',
       'organizations.syncPlanCode',
       'reporting.onSubscriptionChanged',
     ]);

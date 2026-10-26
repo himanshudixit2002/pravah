@@ -30,6 +30,10 @@ Schedules are UTC (pg_cron's `cron.timezone` is GMT); IST is UTC+05:30.
 | `report_refresh` | reporting `RefreshReadModels` | `45 18 * * *` | 00:15 | Recomputes the read models for the closed local day (ageing snapshots, campaign metrics, `mv_kpi_monthly`); rerunning recomputes the same values. |
 | `recurring_journals` | accounting `RunRecurringJournals` | `30 0 * * *` | 06:00 | Posts each due template with source `(recurring, template:date)`, catching up missed runs; a run never posts twice. Runs when the UTC date (which the use case uses) is already the Indian date. |
 | `low_stock_check` | inventory `CheckLowStock` (`runScheduled`) | `30 * * * *` | hourly at :00 | Opens one alert (`StockLow`) per position at or below its reorder level and clears replenished ones; an open alert is never raised twice. |
+| `announcement_publish` | marketplace `PublishDueAnnouncements` | `* * * * *` | every minute | Publishes each due announcement in its own transaction (`AnnouncementPublished` once, published is final); a refusal (segment cooldown) is reported and retried next run. |
+| `listing_refresh` | marketplace `RefreshStaleListings` | `*/15 * * * *` | every 15 min | Rebuilds only cards whose sources changed after `refreshed_at`; a rebuild of an unchanged card writes the same row. |
+| `recurring_expenses` | purchasing `RunRecurringExpenses` | `45 19 * * *` | 01:15 | Records each due occurrence once (`unique (recurring_expense_id, occurrence_on)`), in each organization's local day, catching up at most 24 per template. |
+| `payables_reminders` | purchasing `RemindPayablesDue` | `30 3 * * *` | 09:00 | Raises `VendorBillDue` for bills due within three days and overdue ones, once per bill and stage (`vendor_bill_reminders`). |
 | `account_deletions` | identity-access `FinalizeAccountDeletions` | `30 19 * * *` | 01:00 | Finalised profiles are no longer due; the auth soft delete is idempotent. |
 | `audit_retention` | audit `PurgeExpiredAuditEntries` | `30 20 * * *` | 02:00 | Deletes entries past retention (3 years, 7 for financial and reward actions); a rerun deletes nothing new. Ignores `limit`. |
 | `storage_cleanup` | files `PurgeDeletedFiles` | `30 21 * * *` | 03:00 | Bytes first, then rows; storage deletes are idempotent and a row goes only once its bytes are gone. |
@@ -167,10 +171,10 @@ run on 2026-10-26:
 
 ```text
 == bundling the functions
-  supabase/functions/_dist/event-worker.js  1643 KiB
-  supabase/functions/_dist/scheduled.js  1635 KiB
+  supabase/functions/_dist/event-worker.js  2096 KiB
+  supabase/functions/_dist/scheduled.js  2088 KiB
 bundled 2 functions with esbuild 0.28.2
-== throwaway queue database pravah_fn_smoke_147
+== throwaway queue database pravah_fn_smoke_42677
 ok   the queue database has pgmq domain_events
 == serving the functions (supabase functions serve --no-verify-jwt)
 == event-worker
@@ -198,5 +202,5 @@ functions-smoke: PASS (17 checks)
 ```
 
 `supabase/seed/cron.sql` was also checked against the local `postgres` database inside a transaction
-that was rolled back: it registers the 12 `pravah-*` jobs, a second run keeps 12, and the generated
+that was rolled back: it registers the 16 `pravah-*` jobs, a second run keeps 16, and the generated
 command executes; nothing persisted. In the throwaway databases, which lack pg_cron, it is a no-op.

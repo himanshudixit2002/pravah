@@ -5,9 +5,11 @@ import { customersRegistration } from './customers';
 import { filesRegistration } from './files';
 import { identityAccessRegistration } from './identity-access';
 import { inventoryRegistration } from './inventory';
+import { marketplaceRegistration } from './marketplace';
 import { notificationsRegistration } from './notifications';
 import { organizationsRegistration } from './organizations';
 import { platformAdminRegistration } from './platform-admin';
+import { purchasingRegistration } from './purchasing';
 import { reportingRegistration } from './reporting';
 import { taxRegistration } from './tax';
 import { type ModuleRegistration } from './types';
@@ -31,4 +33,6 @@ export const MODULE_REGISTRATIONS: readonly ModuleRegistration[] = [
   accountingRegistration,
   inventoryRegistration,
   platformAdminRegistration,
+  purchasingRegistration,
+  marketplaceRegistration,
 ];
