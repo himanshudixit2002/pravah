@@ -43,7 +43,7 @@ Status values: done, in progress, not started, blocked.
 | 15 | Mobile shell | done | d1b5889 | typecheck, lint, 89 Jest tests and the Android export pass; wired identity-access (client side), organizations, billing-plans, notifications, catalog; customers waits for server-side link flows. expo-doctor 19/20 (patch bumps need a dependency change). `TODO(later-bundle-fonts)`; `apps/mobile/NEEDS.md` lists missing optional packages |
 | 16 | Wire every module into both apps | not started | | |
 | 17 | Edge Functions, event worker, scheduled jobs | in progress | 0ab389a | worker and 12 scheduled jobs for the 13 committed modules; 99 tests and the 17-check smoke pass. Left: registries for modules still being built, the Razorpay webhook (payments), `export-user-data` (needs a files change), `depreciation_run` (needs a cross-organization sweep in accounting), report delivery (needs a `report.ready` notifications template). See `docs/handoff/edge-functions-status.md` |
-| 18 | Demo seed data | not started | | |
+| 18 | Demo seed data | in progress | fed660c | `packages/demo-data` created and linked (lockfile gained only workspace links). Generators and runner being built with unit tests; the reset-and-seed run (`pnpm db:reset && pnpm db:seed`, then `bash scripts/db-test.sh all`) waits until every module is committed and the SMS provider config is applied by a restart. Read `docs/handoff/seed-status.md` if it exists |
 | 19 | Web: sign-in, sign-up, onboarding | in progress | | started early alongside the unfinished web shell (docs: phase 1 only); read `docs/handoff/web-auth-onboarding-status.md` if it exists, then finish |
 | 20 | Web: public marketplace | in progress | | started early alongside the unfinished web shell and marketplace module; read `docs/handoff/web-public-status.md` if it exists, then finish |
 | 21 | Web: customer account | in progress | | started alongside the unfinished web shell; account, privacy and linked-business screens first, rewards/orders/engagement screens as those modules land. Read `docs/handoff/web-customer-status.md` if it exists |
@@ -67,7 +67,7 @@ Status values: done, in progress, not started, blocked.
 
 ## Blocked
 
-Nothing blocked. Open design notes from the docs review: the root `tsconfig.scripts.json` extends `@pravah/config`, which the root package does not depend on (fix with the seed item's workspace install); adding a new notification channel type needs core edits in notifications (the SPEC wants a plug-in point); the tax port accepts only Indian GST state codes.
+Nothing blocked. Open design notes from the docs review: the root now depends on `@pravah/config` (fed660c), so `tsconfig.scripts.json` resolves; adding a new notification channel type needs core edits in notifications (the SPEC wants a plug-in point); the tax port accepts only Indian GST state codes.
 
 ## Log
 
