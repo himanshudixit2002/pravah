@@ -51,7 +51,7 @@ Status values: done, in progress, not started, blocked.
 | 23 | Web: products, inventory, purchasing | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-catalog-status.md` if it exists, then finish |
 | 24 | Web: invoices, POS, orders, customers | in progress | | started alongside the unfinished web shell and sales/orders/payments modules; read `docs/handoff/web-dashboard-sales-status.md` if it exists, then finish |
 | 25 | Web: accounting, reports, GST | in progress | | started early alongside the unfinished web shell; read `docs/handoff/web-dashboard-finance-status.md` if it exists, then finish |
-| 26 | Web: campaigns, vouchers, claims, draws, loyalty, reviews | not started | | |
+| 26 | Web: campaigns, vouchers, claims, draws, loyalty, reviews | in progress | | started alongside the unfinished web shell and rewards/engagement modules; read `docs/handoff/web-dashboard-growth-status.md` if it exists, then finish |
 | 27 | Web: platform admin console | in progress | | started alongside the unfinished web shell (platform-admin is committed); read `docs/handoff/web-admin-status.md` if it exists, then finish |
 | 28 | Mobile: customer mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-customer-status.md` if it exists |
 | 29 | Mobile: business mode | in progress | | started on the finished shell; screens for unfinished modules are built last. Read `docs/handoff/mobile-business-status.md` if it exists |
