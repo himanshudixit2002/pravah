@@ -39,9 +39,32 @@ export const OrganizationReactivated = defineEvent(
   }),
 );
 
+/**
+ * A platform admin triaged a risk signal that rewards, engagement or a sign-in flow raised.
+ * `blocked` means blocklist entries were added for the actor; the producing module may react
+ * (for example reject the claim still waiting for review). `organizationId` is null for
+ * platform-level signals such as suspicious logins.
+ */
+export const RiskSignalResolved = defineEvent(
+  'RiskSignalResolved',
+  1,
+  z.object({
+    signalId: UuidSchema,
+    organizationId: UuidSchema.nullable(),
+    kind: z.enum(['claim', 'redemption', 'referral', 'login']),
+    subjectType: z.string().min(1),
+    subjectId: z.string().min(1),
+    customerId: UuidSchema.nullable(),
+    resolution: z.enum(['resolved', 'blocked']),
+    resolvedBy: UuidSchema,
+    resolvedAt: IsoDateTimeSchema,
+  }),
+);
+
 export const platformAdminEvents = {
   VerificationRequested,
   VerificationDecided,
   OrganizationSuspended,
   OrganizationReactivated,
+  RiskSignalResolved,
 } as const;

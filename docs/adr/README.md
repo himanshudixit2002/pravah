@@ -81,6 +81,8 @@ Every record in this folder on 2026-10-26 (28 records). Add a row in the same ch
 | [0121](./0121-private-file-rows-and-split-storage-clients.md) | File rows stay private; bytes and rows use separate clients | Accepted, 2026-10-26 |
 | [0122](./0122-audit-trail-recording-and-retention.md) | Audit trail recording, immutability and retention | Accepted |
 | [0127](./0127-reporting-order-independent-read-models.md) | Reporting read models are order-independent projections | Accepted, 2026-10-26 |
+| [0128](./0128-platform-admin-audit-in-transaction.md) | Platform-admin writes its audit entry in the same transaction | Accepted, 2026-10-26 |
+| [0129](./0129-impersonation-tokens.md) | Impersonation ("view as") tokens | Accepted, 2026-10-26 |
 
 No records yet in 0090-0099 (payments), 0100-0119 (rewards, engagement), 0130-0139 (web), 0140-0149 (mobile) or 0150-0159 (infrastructure).
 
