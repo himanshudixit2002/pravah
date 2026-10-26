@@ -22,10 +22,10 @@ Status values: done, in progress, not started, blocked.
 | - | organizations module | done | 14e6f58 | reviewed, 3 blocking findings fixed |
 | - | billing-plans module | done | 14e6f58 | reviewed, 2 blocking findings fixed |
 | - | notifications module | done | 5cdd79b | reviewed, no blocking findings |
-| - | customers module | in progress | 14e6f58 | the committed version passed every check. An interrupted review left uncommitted edits that now break typecheck, lint and tests. Inspect `git diff -- packages/modules/customers supabase/migrations/20261021010700_customers.sql`, finish the edits that fix a real problem, revert the rest with `git restore <file>`, then self-review (HANDOFF section 8) and commit |
-| - | catalog module | in progress | 14e6f58 | same situation as customers: uncommitted review edits now break the unit tests. Inspect `git diff`, finish or revert, self-review, commit |
+| - | customers module | done | 2210140 | review fixes finished: server-side link codes and QR links (ADR-0074), contact probe removed, order-independent sales facts, stale-merge refusal and fold-on-`CustomerMerged` rule (ADR-0075), composite same-org FKs, insert guard, formula-safe export, grant matrix test. 141 unit tests, 239 pgTAP assertions. Open: the SPEC example segment "spent over ₹10,000 in the last 90 days" needs a windowed-spend fact the brief does not list |
+| - | catalog module | done | 8cd23f0 | review fixes finished (prices, publish flags, same-org FKs, category tree, tenant-safe publish), RLS reads need `product.view`, variant id checks, SQL import matches the TS importer. 174 unit tests, 284 pgTAP assertions |
 | - | tax module | done | 41a9e56 | review fixes finished: GSTR-1 note routing, statutory GSTR-3B set-off (property-tested), void-before-invoice placeholder, paged ledger reads, atomic rate batches, INR-only ledger; contract suites at `@pravah/tax/testing` (ADR-0085). 233 unit tests, 143 pgTAP assertions |
-| - | files module | in progress | 5cdd79b | the review found 2 blocking issues, listed in `docs/handoff/files-review-findings.md`. The fix pass was cut off: typecheck, lint and unit tests pass, but pgTAP fails ("not even the service role re-addresses a file"). Confirm both blocking findings are fixed and tested, make `bash scripts/db-test.sh files` pass, commit |
+| - | files module | done | fc586a7 | both blocking findings fixed and proven by tests: no anon or cross-tenant row reads (`files_public_ref` for public objects), split service-role storage and RLS db clients with row-before-URL ordering (ADR-0121); quota re-check on finalize; non-blocking findings fixed. 167 unit tests, 167 pgTAP assertions |
 | - | audit module | done | 59aad70 | reviewed, 2 blocking findings fixed (cursor tiebreaker, purge function grants) |
 | 2 | accounting module | in progress | | partial and uncommitted: about 164 source files and a migration exist, the pgTAP file and LLD are missing, typecheck, lint and tests fail. `packages/events/src/catalog/accounting.ts` also has uncommitted additions that belong to it. Audit what exists against the brief and finish it |
 | 3 | inventory module | not started | | |
@@ -57,6 +57,11 @@ Status values: done, in progress, not started, blocked.
 | 29 | Mobile: business mode | not started | | |
 | 30 | Documentation | not started | | |
 | 31 | End-to-end verification | not started | | |
+
+## Cross-cutting fixes
+
+- 76b1647: organizations, audit, identity-access and notifications no longer re-export Vitest contract suites from `src/index.ts`; they ship through test-only `@pravah/<module>/testing` entries (ADR-0085), guarded by an entry-points test.
+- 32cc713: `scripts/db-test.sh` fails when pgTAP reports a stale plan or prints no plan line.
 
 ## Blocked
 

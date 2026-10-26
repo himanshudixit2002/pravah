@@ -21,7 +21,7 @@ Packages are consumed **just-in-time**: `exports` points at `src/index.ts`, noth
 
 ## 2. Architecture rules (enforced by ESLint)
 
-- Dependency rule inside a module: `infrastructure -> application -> domain`, `contracts` may only use `domain`. `src/index.ts` is the only file other packages may import.
+- Dependency rule inside a module: `infrastructure -> application -> domain`, `contracts` may only use `domain`. `src/index.ts` is the only file other packages may import at runtime; the one exception is the test-only `@pravah/<module>/testing` entry for contract suites (ADR-0085), which only test files import.
 - `src/domain/**` imports **only** `@pravah/kernel`, `@pravah/events` and sibling domain files. No Zod, no Supabase, no React.
 - `src/application/**` and `src/contracts/**` are runtime-agnostic: no Supabase, React, Next or Expo imports. Zod is allowed (contracts).
 - Cross-module calls go through the other module's public API (`@pravah/<module>`) or through domain events. Never `@pravah/x/src/...`.
@@ -78,7 +78,7 @@ Packages are consumed **just-in-time**: `exports` points at `src/index.ts`, noth
 
 - Vitest for domain/application/infrastructure(in-memory). Property tests with fast-check for money, tax, ledger balance, rule-engine determinism, code uniqueness.
 - Coverage thresholds for critical packages are set in their `vitest.config.ts`.
-- Contract suites in `src/infrastructure/__contracts__/<port>.contract.ts`, exported from the module so adapters in apps can run them.
+- Contract suites in `src/infrastructure/__contracts__/<port>.contract.ts`, published through the test-only `@pravah/<module>/testing` entry (`package.json` `exports['./testing']` → `src/infrastructure/__contracts__/index.ts`) so adapters elsewhere can run them. They import Vitest, so `src/index.ts` never re-exports them; an `entry-points.test.ts` in each module guards this (ADR-0085).
 - pgTAP for the database, Playwright for web journeys, Jest + RNTL for mobile components, Maestro flows under `apps/mobile/.maestro`.
 - Tests are deterministic: `FixedClock`, `SequentialIdGenerator`, `SeededRandomnessSource`.
 
