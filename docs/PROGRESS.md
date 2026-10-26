@@ -29,8 +29,8 @@ Status values: done, in progress, not started, blocked.
 | - | audit module | done | 59aad70 | reviewed, 2 blocking findings fixed (cursor tiebreaker, purge function grants) |
 | 2 | accounting module | in progress | | pgTAP file and LLD were being written; contract suites must move to `@pravah/accounting/testing`. Read `docs/handoff/accounting-status.md` if it exists, audit against the brief, finish |
 | 3 | inventory module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/inventory-status.md` if it exists, audit against the brief, finish, run its checks |
-| 4 | sales module | not started | | |
-| 5 | purchasing module | not started | | |
+| 4 | sales module | in progress | | started early against the in-progress inventory module (`DB_TEST_WITH=inventory`); read `docs/handoff/sales-status.md` if it exists, finish, run its checks once inventory is committed |
+| 5 | purchasing module | in progress | | started early against the in-progress inventory module (`DB_TEST_WITH=inventory`); read `docs/handoff/purchasing-status.md` if it exists, finish, run its checks once inventory is committed |
 | 6 | marketplace module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/marketplace-status.md` if it exists, audit against the brief, finish, run its checks |
 | 7 | reporting module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/reporting-status.md` if it exists, audit against the brief, finish, run its checks |
 | 8 | platform-admin module | in progress | | an agent was building it when the 2026-10-26 session hit its usage limit; work is saved but unfinished. Read `docs/handoff/platform-admin-status.md` if it exists, audit against the brief, finish, run its checks |
