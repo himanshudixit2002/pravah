@@ -86,9 +86,86 @@ export const GoodsReceived = defineEvent(
   }),
 );
 
+/**
+ * A recorded bill was voided before any payment or debit note touched it. Consumers reverse what
+ * they derived from `VendorBillRecorded` (the journal posted against the bill, the GST ledger row).
+ */
+export const VendorBillVoided = defineEvent(
+  'VendorBillVoided',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    billId: UuidSchema,
+    billNumber: z.string(),
+    vendorId: UuidSchema,
+    reason: z.string(),
+    voidedAt: IsoDateTimeSchema,
+    total: MoneySchema,
+  }),
+);
+
+/**
+ * A debit note reduced what the business owes on a recorded bill: a price difference, a discount,
+ * or goods returned to the vendor (`returnedQuantity`, the stock already left through inventory).
+ * Under reverse charge the note reduces the payable by its taxable value and the self-assessed tax
+ * by its tax, mirroring `VendorBillRecorded`.
+ */
+export const DebitNoteIssued = defineEvent(
+  'DebitNoteIssued',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    debitNoteId: UuidSchema,
+    debitNoteNumber: z.string(),
+    billId: UuidSchema,
+    vendorId: UuidSchema,
+    reason: z.string(),
+    issuedAt: IsoDateTimeSchema,
+    subtotal: MoneySchema,
+    taxTotal: MoneySchema,
+    total: MoneySchema,
+    taxBreakup: z.array(TaxBreakupLineSchema),
+    lines: z.array(
+      z.object({
+        kind: z.enum(['inventory', 'expense', 'asset']),
+        productId: UuidSchema.nullable(),
+        variantId: UuidSchema.nullable(),
+        expenseCategoryKey: z.string().nullable(),
+        description: z.string(),
+        quantity: QuantitySchema.nullable(),
+        returnedQuantity: QuantitySchema.nullable(),
+        taxableAmount: MoneySchema,
+        taxAmount: MoneySchema,
+      }),
+    ),
+    reverseCharge: z.boolean(),
+  }),
+);
+
+/**
+ * Payables reminder: an unpaid bill falls due soon (`overdue: false`) or is past due
+ * (`overdue: true`). Emitted at most once per bill and stage by the reminders job.
+ */
+export const VendorBillDue = defineEvent(
+  'VendorBillDue',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    billId: UuidSchema,
+    billNumber: z.string(),
+    vendorId: UuidSchema,
+    dueAt: IsoDateTimeSchema,
+    outstanding: MoneySchema,
+    overdue: z.boolean(),
+  }),
+);
+
 export const purchasingEvents = {
   VendorBillRecorded,
   VendorBillPaid,
+  VendorBillVoided,
+  DebitNoteIssued,
+  VendorBillDue,
   ExpenseRecorded,
   GoodsReceived,
 } as const;
