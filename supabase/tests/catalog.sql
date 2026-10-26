@@ -221,7 +221,10 @@ select is((select count(*) from public.product_variants where product_id = :'p3'
 select is((select primary_image_file_id from public.products where id = :'p3'::uuid), :'file_a1'::uuid, 'primary image recorded');
 select is((select created_by from public.products where id = :'p3'::uuid), :'manager_a'::uuid, 'created_by is the actor');
 select is((select wholesale_tiers from public.product_variants where sku = 'TEE-S'), '[{"minQty": 10, "priceMinor": 45000}]'::jsonb, 'wholesale tiers stored as given');
+-- The outbox is the service role's (members hold no privilege on it), so it is read as superuser.
+select tests.clear_auth();
 select is((select count(*) from public.outbox_events where payload ->> 'productId' = :'p3'), 0::bigint, 'creating a product appends no event');
+select tests.authenticate_as(:'manager_a'::uuid);
 select is((public.catalog_save_product(jsonb_set(:'p3_json'::jsonb, '{id}', to_jsonb(gen_random_uuid()::text)), null, '{}', 'corr-1', 'form-1') ->> 'id')::uuid, :'p3'::uuid,
   'a repeated idempotency key returns the first product');
 select is((select count(*) from public.products where organization_id = :'org_a'::uuid and name = 'Cotton Tee'), 1::bigint, 'the retry created nothing');

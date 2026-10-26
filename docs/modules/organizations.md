@@ -246,9 +246,16 @@ unlisted one fails) and checks the table privileges.
 | `organization_settings`, `organization_onboarding_steps`, `organization_closure_requests`, `verification_requests` | none | select, insert, update | all (bypasses RLS) |
 
 `org_complete_closure` treats a caller without a uid as the export worker, so it refuses the anon role
-by name as a second line of defence behind the revoked `EXECUTE`. The foundation's tenancy tables and
-its `create_organization` / `accept_invite` functions are not created by this migration;
-`scripts/audit-grants.sh` reports their remaining `anon` privileges.
+by name as a second line of defence behind the revoked `EXECUTE`.
+
+The foundation migration applies the same rule to the tenancy tables it creates (checked by
+`supabase/tests/foundation.sql`): `create_organization` and `accept_invite` execute for
+`authenticated` only; `anon` holds no table privilege; members hold `select, update` on
+`organizations`, `select, insert, update, delete` on `branches`, `roles`, `organization_members` and
+`organization_invites`, and `select` on `permissions` and `platform_admins`; `outbox_events`,
+`processed_events`, `idempotency_keys` and `document_sequences` belong to the service role and the
+definer functions alone. The `app.*` helpers keep their grants, since RLS policies and definer
+functions call them.
 
 ## Extension points
 

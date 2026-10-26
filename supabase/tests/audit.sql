@@ -4,7 +4,7 @@
 -- Pattern: fixtures as superuser, ids captured with \gset, roles switched with tests.authenticate_as.
 -- psql does not interpolate :'vars' inside $$ quotes, so dynamic SQL for throws_* is built with format().
 begin;
-select plan(138);
+select plan(141);
 
 -- -----------------------------------------------------------------------------
 -- Schema and helpers
@@ -238,20 +238,48 @@ select tests.clear_auth();
 -- anon runs nothing; worker-only functions are the service role's alone; impersonation is for a
 -- signed-in admin, never the service role. Lists the (role, function) pairs that deviate.
 -- -----------------------------------------------------------------------------
+with matrix(fn, anon_may, authenticated_may, service_may) as (values
+  ('public.audit_record(text, text, text, uuid, jsonb, jsonb, uuid, text, inet, text, text, uuid, timestamptz)', false, true, true),
+  ('public.audit_list_entries(text, uuid, uuid, uuid, text, text, text, text, text, text, timestamptz, timestamptz, timestamptz, uuid, integer)', false, true, true),
+  ('public.audit_list_impersonation_sessions(uuid, uuid, uuid, uuid, boolean, timestamptz, uuid, integer)', false, true, true),
+  ('public.audit_start_impersonation(uuid, uuid, text, text, integer, inet, text, text)', false, true, false),
+  ('public.audit_end_impersonation(uuid, text)', false, true, false),
+  ('public.audit_purge_expired(integer, integer, integer)', false, false, true),
+  ('app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz)', false, false, true)
+), problems as (
+  select r.role || ' ' || m.fn as problem
+  from matrix m
+  cross join lateral (values ('anon', m.anon_may), ('authenticated', m.authenticated_may), ('service_role', m.service_may)) as r(role, expected)
+  where has_function_privilege(r.role, m.fn, 'execute') <> r.expected
+  union all
+  -- every public audit function is in the matrix, so a new one cannot skip a deliberate grant
+  select 'unlisted ' || p.oid::regprocedure::text
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname like 'audit\_%'
+    and p.oid not in (select m.fn::regprocedure::oid from matrix m)
+)
+select is((select array_agg(problem order by problem) from problems), null::text[],
+  'execute grants match the matrix for every audit function');
+-- Table privileges: anon none; members select only (the policies decide the rows); the service role
+-- reads the log but never writes it directly.
 select is(
-  (select array_agg(r.role || ' ' || f.fn order by f.fn, r.role)
-   from (values
-     ('public.audit_record(text, text, text, uuid, jsonb, jsonb, uuid, text, inet, text, text, uuid, timestamptz)', false, true, true),
-     ('public.audit_list_entries(text, uuid, uuid, uuid, text, text, text, text, text, text, timestamptz, timestamptz, timestamptz, uuid, integer)', false, true, true),
-     ('public.audit_list_impersonation_sessions(uuid, uuid, uuid, uuid, boolean, timestamptz, uuid, integer)', false, true, true),
-     ('public.audit_start_impersonation(uuid, uuid, text, text, integer, inet, text, text)', false, true, false),
-     ('public.audit_end_impersonation(uuid, text)', false, true, false),
-     ('public.audit_purge_expired(integer, integer, integer)', false, false, true),
-     ('app.audit_append(uuid, uuid, text, text, text, text, jsonb, jsonb, inet, text, text, uuid, timestamptz)', false, false, true)
-   ) as f(fn, anon_may, authenticated_may, service_may)
-   cross join lateral (values ('anon', f.anon_may), ('authenticated', f.authenticated_may), ('service_role', f.service_may)) as r(role, expected)
-   where has_function_privilege(r.role, f.fn, 'execute') <> r.expected),
-  null::text[], 'execute grants match the matrix for every audit function');
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.audit_entries', array['select'], array['select']),
+                ('public.impersonation_sessions', array['select'], array['select', 'insert', 'update', 'delete'])) as t(tbl, member_privs, service_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated'), ('service_role')) as r(role)
+   where case r.role
+           when 'anon' then has_table_privilege(r.role, t.tbl, p.priv)
+           when 'authenticated' then has_table_privilege(r.role, t.tbl, p.priv) <> (p.priv = any (t.member_privs))
+           -- the service role may hold more on sessions (default privileges); the listed ones must be there
+           else (t.tbl = 'public.audit_entries' and has_table_privilege(r.role, t.tbl, p.priv) <> (p.priv = any (t.service_privs)))
+             or (p.priv = any (t.service_privs) and not has_table_privilege(r.role, t.tbl, p.priv))
+         end),
+  null::text[], 'anon holds no table privilege; members select only; the service role reads but never writes audit entries');
+select tests.authenticate_as_anon();
+select throws_ok($$select count(*) from public.audit_entries$$, '42501', null, 'anonymous callers cannot read audit entries');
+select throws_ok($$select count(*) from public.impersonation_sessions$$, '42501', null, 'anonymous callers cannot read impersonation sessions');
+select tests.clear_auth();
 
 -- -----------------------------------------------------------------------------
 -- Retention purge: service role only, by grant and by the check inside the function

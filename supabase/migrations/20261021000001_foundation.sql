@@ -658,8 +658,45 @@ begin
 end $$;
 grant execute on function public.accept_invite(text) to authenticated;
 
--- Default grants: tables are exposed through PostgREST under RLS.
-grant select, insert, update, delete on all tables in schema public to authenticated, service_role;
-grant select on public.permissions, public.roles to anon;
+-- -----------------------------------------------------------------------------
+-- Grants. Supabase's default privileges grant EXECUTE on every new public function, and every
+-- privilege on every new table and sequence, to anon, authenticated and service_role directly (not
+-- through PUBLIC), leaving RLS as the only barrier. So every function and table here is revoked from
+-- the API roles by name and granted back to exactly its callers; supabase/tests/foundation.sql checks
+-- the matrix. The app.* helpers keep their grants above: RLS policies and the definer functions of
+-- every module call them.
+-- -----------------------------------------------------------------------------
+-- Both act on auth.uid() only: the signed-in user (tests.create_org and org_create_organization
+-- reach create_organization the same way), never visitors or the service role.
+revoke all on function
+  public.create_organization(text, text, text, text, text[], text, text, char),
+  public.accept_invite(text)
+from public, anon, authenticated, service_role;
+grant execute on function
+  public.create_organization(text, text, text, text, text[], text, text, char),
+  public.accept_invite(text)
+to authenticated;
+
+-- Tables: nothing here is public, so anon holds none (visitors reach organizations through
+-- org_public_profile). Members keep exactly the operations their policies allow; the outbox,
+-- processed events, idempotency keys and document sequences have no policies and belong to the
+-- service role and the definer functions alone.
+revoke all on public.organizations, public.branches, public.permissions, public.roles, public.organization_members,
+  public.organization_invites, public.platform_admins, public.outbox_events, public.processed_events,
+  public.idempotency_keys, public.document_sequences
+from anon, authenticated;
+grant select, update on public.organizations to authenticated;
+grant select, insert, update, delete on public.branches, public.roles, public.organization_members,
+  public.organization_invites
+to authenticated;
+grant select on public.permissions, public.platform_admins to authenticated;
+grant select, insert, update, delete on public.organizations, public.branches, public.permissions, public.roles,
+  public.organization_members, public.organization_invites, public.platform_admins, public.outbox_events,
+  public.processed_events, public.idempotency_keys, public.document_sequences
+to service_role;
+
+-- Later tables: these duplicate Supabase's own default privileges (which also include anon), so every
+-- module still revokes its tables from anon and authenticated by name and grants back what its
+-- policies allow.
 alter default privileges in schema public grant select, insert, update, delete on tables to authenticated, service_role;
 alter default privileges in schema public grant usage, select on sequences to authenticated, service_role;

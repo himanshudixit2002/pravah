@@ -1,7 +1,7 @@
 -- pgTAP: tenancy foundation. Member of A never reads/writes B; helpers behave; numbering is gapless.
 -- Pattern for every module test: build fixtures as superuser, capture ids with \gset, switch roles with tests.authenticate_as.
 begin;
-select plan(22);
+select plan(28);
 
 select has_table('public', 'organizations', 'organizations table exists');
 select has_table('public', 'organization_members', 'members table exists');
@@ -47,6 +47,44 @@ select tests.clear_auth();
 -- Gapless numbering
 select is(app.next_document_number(:'org_a'::uuid, 'invoice', '2026-27', 'INV', 4), 'INV/2026-27/0001', 'first number');
 select is(app.next_document_number(:'org_a'::uuid, 'invoice', '2026-27', 'INV', 4), 'INV/2026-27/0002', 'second number');
+
+-- Grants. Supabase's default privileges hand anon, authenticated and service_role EXECUTE on every new
+-- function and every privilege on every new table, so the foundation revokes each by name and grants
+-- back exactly its callers (the app.* helpers keep theirs: policies and definer functions use them).
+select is(
+  (select array_agg(r.role || ' ' || f.fn order by f.fn, r.role)
+   from (values
+     ('public.create_organization(text, text, text, text, text[], text, text, char)', false, true, false),
+     ('public.accept_invite(text)', false, true, false)
+   ) as f(fn, anon_may, authenticated_may, service_may)
+   cross join lateral (values ('anon', f.anon_may), ('authenticated', f.authenticated_may), ('service_role', f.service_may)) as r(role, expected)
+   where has_function_privilege(r.role, f.fn, 'execute') <> r.expected),
+  null::text[], 'execute grants match the matrix for the foundation functions');
+select is(
+  (select array_agg(r.role || ' ' || t.tbl || ' ' || p.priv order by t.tbl, r.role, p.priv)
+   from (values ('public.organizations', array['select', 'update']),
+                ('public.branches', array['select', 'insert', 'update', 'delete']),
+                ('public.permissions', array['select']),
+                ('public.roles', array['select', 'insert', 'update', 'delete']),
+                ('public.organization_members', array['select', 'insert', 'update', 'delete']),
+                ('public.organization_invites', array['select', 'insert', 'update', 'delete']),
+                ('public.platform_admins', array['select']),
+                ('public.outbox_events', array[]::text[]),
+                ('public.processed_events', array[]::text[]),
+                ('public.idempotency_keys', array[]::text[]),
+                ('public.document_sequences', array[]::text[])) as t(tbl, member_privs)
+   cross join (values ('select'), ('insert'), ('update'), ('delete'), ('truncate'), ('references'), ('trigger'), ('maintain')) as p(priv)
+   cross join (values ('anon'), ('authenticated')) as r(role)
+   where has_table_privilege(r.role, t.tbl, p.priv) <> (r.role = 'authenticated' and p.priv = any (t.member_privs))),
+  null::text[], 'anon holds no table privilege; members hold exactly the operations their policies allow');
+select tests.authenticate_as_anon();
+select throws_ok($$select public.create_organization('Visitor Shop', 'visitor-shop')$$, '42501', null, 'anonymous callers cannot create an organization');
+select throws_ok($$select count(*) from public.organizations$$, '42501', null, 'anonymous callers cannot read organizations');
+select tests.clear_auth();
+select tests.authenticate_as(:'owner_a'::uuid);
+select throws_ok($$select count(*) from public.outbox_events$$, '42501', null, 'members cannot read the outbox (service role only)');
+select throws_ok(format($$delete from public.organizations where id = %L$$, :'org_a'), '42501', null, 'members cannot delete an organization');
+select tests.clear_auth();
 
 select * from finish();
 rollback;

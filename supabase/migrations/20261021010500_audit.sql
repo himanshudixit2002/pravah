@@ -545,7 +545,15 @@ create policy audit_entries_select_viewers on public.audit_entries for select to
 create policy impersonation_sessions_select_viewers on public.impersonation_sessions for select to authenticated
   using (app.is_platform_admin() or app.has_permission(organization_id, 'audit.view'));
 
--- Inserts only through the security-definer functions, for every role including the service role;
--- the immutability trigger covers superusers for update/delete as well.
-revoke insert, update, delete, truncate on public.audit_entries from anon, authenticated, service_role;
-revoke insert, update, delete, truncate on public.impersonation_sessions from anon, authenticated;
+-- Table privileges. Supabase's default privileges grant every privilege on every new table to anon,
+-- authenticated and service_role directly, leaving RLS as the only barrier, so both tables are revoked
+-- by name and granted back exactly: nothing for anon; select for members (the policies above decide
+-- the rows). Inserts go only through the security-definer functions, for every role including the
+-- service role, which reads the log (audit_list_entries runs as the caller) but never writes it
+-- directly; the immutability trigger covers superusers for update/delete as well. Sessions are
+-- written by audit_start_impersonation / audit_end_impersonation; the service role keeps its default
+-- table privileges there.
+revoke all on public.audit_entries, public.impersonation_sessions from anon, authenticated;
+revoke all on public.audit_entries from service_role;
+grant select on public.audit_entries, public.impersonation_sessions to authenticated;
+grant select on public.audit_entries to service_role;

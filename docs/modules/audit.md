@@ -148,7 +148,7 @@ Indexes: `(organization_id, occurred_at desc, id desc)` keyset listing; `(organi
 
 Immutability: trigger `audit_entries_immutable` (before update or delete, per row) and `audit_entries_no_truncate` raise `AUDIT_ENTRIES_IMMUTABLE`, for every role including superusers. The only exception is a delete while the transaction-local setting `app.audit_purge = 'on'` is set, which `audit_purge_expired` sets and resets.
 
-RLS: `select` for `authenticated` when `app.is_platform_admin()` or (`organization_id is not null and app.has_permission(organization_id, 'audit.view')`). No insert/update/delete policies. `insert, update, delete, truncate` are revoked from `anon`, `authenticated` **and** `service_role`: inserts only through `audit_record` / `app.audit_append` (security definer).
+RLS: `select` for `authenticated` when `app.is_platform_admin()` or (`organization_id is not null and app.has_permission(organization_id, 'audit.view')`). No insert/update/delete policies. Table privileges: `anon` none, `authenticated` `select` only, `service_role` `select` only (it reads the log, since `audit_list_entries` runs as the caller, but never writes it directly): inserts only through `audit_record` / `app.audit_append` (security definer).
 
 ### `impersonation_sessions`
 
@@ -156,7 +156,7 @@ Standard columns (`version`, `created_*`, `updated_*`, standard triggers). FKs t
 
 Indexes: `(organization_id, started_at desc, id desc)`, `(admin_user_id, started_at desc)`, `(target_user_id, started_at desc)`, `(expires_at) where status = 'active'`.
 
-RLS: `select` for `authenticated` when platform admin or `app.has_permission(organization_id, 'audit.view')`. Writes revoked from `anon` and `authenticated`; only `audit_start_impersonation` / `audit_end_impersonation` write.
+RLS: `select` for `authenticated` when platform admin or `app.has_permission(organization_id, 'audit.view')`. Table privileges: `anon` none, `authenticated` `select` only; only `audit_start_impersonation` / `audit_end_impersonation` write (the service role keeps its default table privileges).
 
 ### SQL functions
 
@@ -171,7 +171,17 @@ RLS: `select` for `authenticated` when platform admin or `app.has_permission(org
 | `audit_start_impersonation(...)`, `audit_end_impersonation(...)` | definer, `authenticated` | platform admins (never the service role) | session + audit entry in one transaction |
 | `audit_list_impersonation_sessions(...)` | invoker (RLS applies), stable | `authenticated` + `service_role` | admins: all; members: own organization with `audit.view` |
 
-**Grants.** Postgres grants `execute` on a new function to PUBLIC, and Supabase's default privileges add explicit grants to `anon`, `authenticated` and `service_role`; `revoke ... from public` removes only the first. Every function here therefore revokes by name and grants back only what the "Who" column says: `anon` executes nothing; `audit_purge_expired` and `app.audit_append` belong to `service_role` alone; the impersonation writers to `authenticated` alone. pgTAP checks the whole matrix, and the purge's in-function role check covers a grant that leaks anyway.
+**Grants.** Postgres grants `execute` on a new function to PUBLIC, and Supabase's default privileges add explicit grants to `anon`, `authenticated` and `service_role`, plus every privilege on every new table; `revoke ... from public` removes only the first. Every function here therefore revokes by name and grants back only what the "Who" column says: `anon` executes nothing; `audit_purge_expired` and `app.audit_append` belong to `service_role` alone; the impersonation writers to `authenticated` alone. Both tables are revoked from `anon` and `authenticated` by name (no truncate, references, trigger or maintain remains) and `authenticated` gets `select` back; `audit_entries` is revoked from `service_role` too and gets `select` back.
+
+| Object | anon | authenticated | service_role |
+| --- | --- | --- | --- |
+| `audit_record`, `audit_list_entries`, `audit_list_impersonation_sessions` | no | execute (checks inside) | execute |
+| `audit_start_impersonation`, `audit_end_impersonation` | no | execute (platform admins, checked inside) | no |
+| `audit_purge_expired`, `app.audit_append` | no | no | execute |
+| `audit_entries` | none | select | select |
+| `impersonation_sessions` | none | select | default (all) |
+
+pgTAP checks the function matrix (an unlisted public `audit_*` function fails) and the table privileges, and the purge's in-function role check covers a grant that leaks anyway.
 
 Errors follow the `'CODE: message'` convention; `mapRpcError` turns them into `AuditErrors.*` / `CommonErrors.*`, SQLSTATE `42501` into `FORBIDDEN`, and anything else into `UNEXPECTED` with the raw failure in `details`.
 
