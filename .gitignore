@@ -34,3 +34,4 @@ ios
 *.keystore
 serviceAccountKey*.json
 *service-account*.json
+.vercel

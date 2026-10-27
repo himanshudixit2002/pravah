@@ -69,6 +69,8 @@ Status values: done, in progress, not started, blocked.
 
 - 4bd95d2: `@pravah/ui-web`'s server-rendered playground catalog imported plain values from a client module, crashing every server page that imported the design system and breaking `next build`; fixed with a static client-boundary test.
 
+- Hosted environments (2026-10-27): Supabase project `pravah` (ref `ejvvyjpkkcroqxkjzxeb`, Mumbai) holds the 16 committed migrations, Edge Function secrets, cron Vault secrets and auth redirect URLs; Vercel project `pravah` (root `apps/web`, domain `pravah-gamma.vercel.app`) has every environment variable for production and preview but no deploy yet. Secrets live in the macOS Keychain (`pravah-*`). Details and the remaining deployment steps: `docs/runbooks/environments.md`.
+
 ## Blocked
 
 Nothing blocked. Open design notes from the docs review: the root now depends on `@pravah/config` (fed660c), so `tsconfig.scripts.json` resolves; adding a new notification channel type needs core edits in notifications (the SPEC wants a plug-in point); the tax port accepts only Indian GST state codes.
