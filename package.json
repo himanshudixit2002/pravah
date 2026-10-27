@@ -24,6 +24,7 @@
     "db:seed": "tsx scripts/seed.ts",
     "todo:collect": "tsx scripts/collect-todos.ts",
     "prepare": "husky",
+    "postinstall": "pnpm --filter @pravah/design-tokens build",
     "docs:events": "tsx scripts/generate-events-doc.ts"
   },
   "devDependencies": {

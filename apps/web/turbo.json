@@ -1,0 +1,25 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "env": [
+        "APP_ENV",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "QR_SIGNING_SECRET",
+        "PAYMENT_PROVIDER",
+        "RAZORPAY_*",
+        "PUSH_PROVIDER",
+        "EXPO_ACCESS_TOKEN",
+        "EMAIL_PROVIDER",
+        "SMS_PROVIDER",
+        "WHATSAPP_PROVIDER",
+        "TURNSTILE_*",
+        "SENTRY_*",
+        "ANALYTICS_PROVIDER",
+        "NEXT_PUBLIC_*",
+        "ANALYZE"
+      ]
+    }
+  }
+}
