@@ -3,23 +3,22 @@ packages:
   - packages/*
   - packages/modules/*
 
-
 catalog:
   typescript: 5.9.3
   zod: ^4.6.7
-  vitest: ^5.0.5
-  '@vitest/coverage-v8': ^5.0.5
-  fast-check: ^4.10.2
-  prettier: ^3.9.10
-  eslint: ^10.13.0
+  vitest: ^5.1.2
+  '@vitest/coverage-v8': ^5.1.2
+  fast-check: ^4.11.0
+  prettier: ^3.10.3
+  eslint: ^10.17.0
   '@eslint/js': ^10.0.1
   typescript-eslint: ^8.72.0
-  eslint-plugin-boundaries: ^7.2.0
-  eslint-plugin-import-x: ^4.17.1
-  eslint-config-prettier: ^10.1.8
-  globals: ^16.4.0
-  '@types/node': ^26.6.5
-  '@supabase/supabase-js': ^2.118.0
+  eslint-plugin-boundaries: ^7.4.5
+  eslint-plugin-import-x: ^4.20.2
+  eslint-config-prettier: ^10.2.0
+  globals: ^16.5.0
+  '@types/node': ^26.6.12
+  '@supabase/supabase-js': ^2.120.0
   react: 19.3.0
   react-dom: 19.3.0
   '@types/react': 19.3.0
@@ -46,3 +45,6 @@ allowBuilds:
   unrs-resolver: true
   core-js: false
   protobufjs: false
+
+overrides:
+  'ws@>=7 <8': ^7.5.14
