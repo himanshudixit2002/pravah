@@ -84,10 +84,7 @@ const INTENT_RULES: readonly (readonly [QuestionIntent, readonly RegExp[]])[] = 
     ],
   ],
   ['top_customers', [/\b(best|top|biggest)\b.*\bcustomers?\b/, /(सबसे अच्छे|बड़े) ग्राहक/]],
-  [
-    'low_stock',
-    [/\b(low|out of) stock\b/, /\brunning (low|out)\b/, /\bstock[- ]?outs?\b/, /स्टॉक/],
-  ],
+  ['low_stock', [/\b(low|out of) stock\b/, /\brunning (low|out)\b/, /\bstock[- ]?outs?\b/, /स्टॉक/]],
   ['receivables', [/\b(owes?|owed|outstanding|receivables?|dues?|unpaid)\b/, /बकाया/]],
   ['collections_total', [/\b(collect(ed|ions?)?|received|payments?)\b/, /वसूली/]],
   ['sales_total', [/\b(sales|sell|sold|revenue|turnover)\b/, /बिक्री/]],

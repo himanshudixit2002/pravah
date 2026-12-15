@@ -28,19 +28,19 @@
     "docs:events": "tsx scripts/generate-events-doc.ts"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@pravah/config": "workspace:*",
     "@pravah/demo-data": "workspace:*",
     "@pravah/events": "workspace:*",
     "@types/node": "catalog:",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.0",
+    "lint-staged": "^17.7.0",
     "prettier": "catalog:",
     "prettier-plugin-tailwindcss": "^0.8.1",
-    "supabase": "^2.121.0",
-    "tsx": "^4.23.15",
-    "turbo": "^2.11.10",
+    "supabase": "^2.122.1",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.14",
     "typescript": "catalog:",
     "zod": "catalog:"
   }
