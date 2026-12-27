@@ -1,0 +1,40 @@
+# Subflow: sign in as the seeded business owner and open business mode on Today.
+# Needs the local stack with the demo seed (supabase/seed) and the SMS test OTPs of
+# supabase/config.toml (+91 98765 43210, code 123456). Used by the other business-*.yaml flows.
+appId: in.pravah.app
+name: Business sign-in (subflow)
+tags:
+  - business
+  - subflow
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: public-home-screen
+    timeout: 20000
+- tapOn:
+    id: public-home-sign-in
+- tapOn:
+    id: sign-in-phone
+- inputText: '9876543210'
+- tapOn:
+    id: sign-in-submit
+- extendedWaitUntil:
+    visible:
+      id: verify-screen
+    timeout: 15000
+- inputText: '123456'
+# Signed in: customer mode opens first; the mode switch lives in Profile's settings.
+- extendedWaitUntil:
+    visible: 'Profile'
+    timeout: 20000
+- tapOn: 'Profile'
+- scrollUntilVisible:
+    element:
+      id: mode-switcher
+- tapOn: 'Business'
+- extendedWaitUntil:
+    visible:
+      id: today-screen
+    timeout: 20000

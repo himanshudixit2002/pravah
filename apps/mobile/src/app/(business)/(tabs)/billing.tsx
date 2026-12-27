@@ -1,13 +1,15 @@
-import { useTranslation } from 'react-i18next';
-import { PlaceholderScreen } from '@/components/PlaceholderScreen';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect } from 'react';
+import { PosScreen } from '@/features/business/pos/PosScreen';
 
+/** Billing tab (POS). A notification about an invoice lands here with its id and opens it. */
 export default function BillingScreen() {
-  const { t } = useTranslation();
-  return (
-    <PlaceholderScreen
-      title={t('placeholders.billing.title')}
-      description={t('placeholders.billing.description')}
-      testID="billing-screen"
-    />
-  );
+  const router = useRouter();
+  const { invoiceId } = useLocalSearchParams<{ invoiceId?: string }>();
+  useEffect(() => {
+    if (invoiceId !== undefined && invoiceId !== '') {
+      router.push({ pathname: '/manage/invoices/[invoiceId]', params: { invoiceId } });
+    }
+  }, [invoiceId, router]);
+  return <PosScreen />;
 }

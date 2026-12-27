@@ -163,6 +163,66 @@ export const ReferralCompleted = defineEvent(
   }),
 );
 
+/** A draw was called off before it ran; participants are told, entries stay on record for audit. */
+export const DrawCancelled = defineEvent(
+  'DrawCancelled',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    drawId: UuidSchema,
+    campaignId: UuidSchema,
+    reason: z.string(),
+    cancelledAt: IsoDateTimeSchema,
+  }),
+);
+
+/**
+ * A winner lost the prize (claim deadline passed, or disqualified at verification). When an alternate
+ * takes the place, `replacementWinnerId` names the new winner, who also gets `WinnerAnnounced`.
+ */
+export const PrizeForfeited = defineEvent(
+  'PrizeForfeited',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    winnerId: UuidSchema,
+    drawId: UuidSchema.nullable(),
+    customerId: UuidSchema,
+    prizeId: UuidSchema,
+    reason: z.enum(['deadline', 'disqualified']),
+    replacementWinnerId: UuidSchema.nullable(),
+    forfeitedAt: IsoDateTimeSchema,
+  }),
+);
+
+/** Points earned from a voided invoice were taken back (loyalty void policy). Reduces the liability. */
+export const PointsReversed = defineEvent(
+  'PointsReversed',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    customerId: UuidSchema,
+    entryId: UuidSchema,
+    points: z.number().int().positive(),
+    invoiceId: UuidSchema.nullable(),
+    balance: z.number().int(),
+  }),
+);
+
+/** An instant-win play landed on a voucher segment; rewards issues the voucher of this value. */
+export const InstantWinVoucherWon = defineEvent(
+  'InstantWinVoucherWon',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    playId: UuidSchema,
+    campaignId: UuidSchema,
+    customerId: UuidSchema,
+    value: MoneySchema,
+    wonAt: IsoDateTimeSchema,
+  }),
+);
+
 export const engagementEvents = {
   DrawScheduled,
   DrawCompleted,
@@ -175,4 +235,8 @@ export const engagementEvents = {
   PointsExpired,
   LoyaltyTierChanged,
   ReferralCompleted,
+  DrawCancelled,
+  PrizeForfeited,
+  PointsReversed,
+  InstantWinVoucherWon,
 } as const;

@@ -1,26 +1,15 @@
-import { SectionHeader } from '@pravah/ui-native';
-import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
-import { OrgSwitcher } from '@/components/OrgSwitcher';
-import { Screen } from '@/components/Screen';
-import { SettingsPanel } from '@/components/SettingsPanel';
-import { useMode } from '@/providers/ModeProvider';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect } from 'react';
+import { MoreScreen } from '@/features/business/more/MoreScreen';
 
-export default function MoreScreen() {
-  const { t } = useTranslation();
-  const { organizations, organization, organizationsStatus, switchMode } = useMode();
-  return (
-    <Screen title={t('tabs.business.more')} testID="more-screen">
-      <View className="gap-2">
-        <SectionHeader title={t('organizations.switcherTitle')} />
-        <OrgSwitcher
-          organizations={organizations}
-          activeOrganizationId={organization?.organizationId ?? null}
-          status={organizationsStatus}
-          onSelect={(organizationId) => void switchMode('business', organizationId)}
-        />
-      </View>
-      <SettingsPanel />
-    </Screen>
-  );
+/** More tab. A low-stock notification lands here with the product id and opens its stock. */
+export default function MoreRoute() {
+  const router = useRouter();
+  const { productId } = useLocalSearchParams<{ productId?: string }>();
+  useEffect(() => {
+    if (productId !== undefined && productId !== '') {
+      router.push({ pathname: '/manage/stock/[productId]', params: { productId } });
+    }
+  }, [productId, router]);
+  return <MoreScreen />;
 }

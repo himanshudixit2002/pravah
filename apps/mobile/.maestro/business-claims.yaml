@@ -1,0 +1,20 @@
+# Business mode: sign in, open Today, then the claims review queue from the quick actions.
+# Without the rewards module connected the queue shows its "not connected" notice instead of
+# claims; either way the screen opens.
+#   maestro test apps/mobile/.maestro/business-claims.yaml
+appId: in.pravah.app
+name: Business claims queue
+tags:
+  - business
+---
+- runFlow: business-sign-in.yaml
+- tapOn:
+    id: today-action-claims
+- extendedWaitUntil:
+    visible:
+      id: claims-screen
+    timeout: 10000
+- assertVisible: 'Claims to review'
+- back
+- assertVisible:
+    id: today-screen

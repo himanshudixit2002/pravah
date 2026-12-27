@@ -1,0 +1,49 @@
+# Business mode: sign in, open Today, create a quick invoice with a manually entered item.
+# Issuing needs the sales module connected in the app (see apps/mobile/SHELL_REQUESTS.md); the
+# steps before it run on any build. Run with a development build on an emulator:
+#   maestro test apps/mobile/.maestro/business-quick-invoice.yaml
+appId: in.pravah.app
+name: Business quick invoice
+tags:
+  - business
+---
+- runFlow: business-sign-in.yaml
+- assertVisible:
+    id: today-quick-actions
+- tapOn:
+    id: today-action-invoice
+- extendedWaitUntil:
+    visible:
+      id: quick-invoice-screen
+    timeout: 10000
+- tapOn:
+    id: quick-invoice-bill-picker-manual
+- extendedWaitUntil:
+    visible:
+      id: manual-item-sheet
+    timeout: 5000
+- tapOn:
+    id: manual-item-name
+- inputText: 'Gift wrapping'
+- tapOn:
+    id: manual-item-price
+- inputText: '50'
+- tapOn:
+    id: manual-item-quantity
+- eraseText: 3
+- inputText: '2'
+- tapOn:
+    id: manual-item-add
+- assertVisible: 'Gift wrapping'
+- assertVisible:
+    id: cart-totals
+# ₹50 × 2 at the default 18% GST: ₹100 + ₹18 = ₹118.
+- assertVisible: '₹118.00'
+- tapOn:
+    id: quick-invoice-issue
+- extendedWaitUntil:
+    visible:
+      id: invoice-detail-screen
+    timeout: 15000
+- assertVisible:
+    id: invoice-share

@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./src/infrastructure/__contracts__/index.ts",
+      "default": "./src/infrastructure/__contracts__/index.ts"
     }
   },
   "scripts": {

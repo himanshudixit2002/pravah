@@ -126,6 +126,43 @@ export const VoucherRevoked = defineEvent(
   }),
 );
 
+/**
+ * A customer-bound voucher expires soon (sent once per voucher by the `SendExpiryReminders` job);
+ * notifications turns it into a push and inbox reminder.
+ */
+export const VoucherExpiring = defineEvent(
+  'VoucherExpiring',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    voucherId: UuidSchema,
+    campaignId: UuidSchema,
+    customerId: UuidSchema,
+    value: MoneySchema.nullable(),
+    expiresAt: IsoDateTimeSchema,
+  }),
+);
+
+/**
+ * Clawback of a reward that was already consumed when its source invoice was voided or refunded, under
+ * the campaign's `onRefund: 'revoke_points'` policy: engagement reverses the points it credited.
+ */
+export const RewardRevoked = defineEvent(
+  'RewardRevoked',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    campaignId: UuidSchema,
+    customerId: UuidSchema,
+    grantId: UuidSchema,
+    rewardType: RewardTypeSchema,
+    points: z.number().int().nullable(),
+    sourceInvoiceId: UuidSchema.nullable(),
+    reason: z.enum(['invoice_voided', 'refund']),
+    revokedAt: IsoDateTimeSchema,
+  }),
+);
+
 export const CouponRedeemed = defineEvent(
   'CouponRedeemed',
   1,
@@ -193,6 +230,8 @@ export const rewardEvents = {
   VoucherRedeemed,
   VoucherExpired,
   VoucherRevoked,
+  VoucherExpiring,
+  RewardRevoked,
   CouponRedeemed,
   ClaimSubmitted,
   ClaimApproved,

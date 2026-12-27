@@ -66,4 +66,40 @@ export const DeliveryProofCaptured = defineEvent(
   }),
 );
 
-export const orderEvents = { OrderPlaced, OrderStatusChanged, DeliveryProofCaptured } as const;
+/** A customer asked to return (part of) a delivered order; the business reviews it. */
+export const OrderReturnRequested = defineEvent(
+  'OrderReturnRequested',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    orderId: UuidSchema,
+    returnId: UuidSchema,
+    customerId: UuidSchema,
+    reason: z.string(),
+    refundAmount: MoneySchema,
+    requestedAt: IsoDateTimeSchema,
+  }),
+);
+
+/** The business approved or rejected a return request (completion is `OrderStatusChanged`). */
+export const OrderReturnDecided = defineEvent(
+  'OrderReturnDecided',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    orderId: UuidSchema,
+    returnId: UuidSchema,
+    customerId: UuidSchema,
+    decision: z.enum(['approved', 'rejected']),
+    note: z.string().nullable(),
+    decidedAt: IsoDateTimeSchema,
+  }),
+);
+
+export const orderEvents = {
+  OrderPlaced,
+  OrderStatusChanged,
+  DeliveryProofCaptured,
+  OrderReturnRequested,
+  OrderReturnDecided,
+} as const;

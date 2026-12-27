@@ -1,0 +1,11 @@
+{
+  "$comment": "First-load JavaScript per route, gzip, in kB (1 kB = 1000 bytes). Checked by scripts/bundle-check.ts after next build. Routes match by longest prefix; '/' is the public default.",
+  "budgets": [
+    { "prefix": "/", "maxKb": 200, "kind": "public" },
+    { "prefix": "/app", "maxKb": 350, "kind": "dashboard" },
+    { "prefix": "/account", "maxKb": 350, "kind": "dashboard" },
+    { "prefix": "/accountant", "maxKb": 350, "kind": "dashboard" },
+    { "prefix": "/admin", "maxKb": 350, "kind": "dashboard" },
+    { "prefix": "/design", "maxKb": 600, "kind": "internal" }
+  ]
+}

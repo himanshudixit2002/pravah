@@ -122,6 +122,41 @@ export const CreditNoteIssued = defineEvent(
   }),
 );
 
+/**
+ * The unpaid balance of an invoice was written off (bad debt or a small residue). The write-off
+ * settles the invoice, so `InvoicePaid` follows; accounting can book bad debts from this event.
+ */
+export const InvoiceWrittenOff = defineEvent(
+  'InvoiceWrittenOff',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    invoiceId: UuidSchema,
+    customerId: UuidSchema.nullable(),
+    amount: MoneySchema,
+    reason: z.string(),
+    writtenOffAt: IsoDateTimeSchema,
+  }),
+);
+
+/** End-of-day cash close of one branch's till: expected vs counted per payment method. */
+export const CashSessionClosed = defineEvent(
+  'CashSessionClosed',
+  1,
+  z.object({
+    organizationId: UuidSchema,
+    branchId: UuidSchema,
+    cashSessionId: UuidSchema,
+    openedAt: IsoDateTimeSchema,
+    closedAt: IsoDateTimeSchema,
+    openingFloat: MoneySchema,
+    expected: z.array(z.object({ method: PaymentMethodSchema, amount: MoneySchema })),
+    counted: z.array(z.object({ method: PaymentMethodSchema, amount: MoneySchema })),
+    /** Counted minus expected over every method; negative is a shortage. */
+    variance: MoneySchema,
+  }),
+);
+
 export const salesEvents = {
   InvoiceIssued,
   InvoicePaymentRecorded,
@@ -129,4 +164,6 @@ export const salesEvents = {
   InvoiceOverdue,
   InvoiceVoided,
   CreditNoteIssued,
+  InvoiceWrittenOff,
+  CashSessionClosed,
 } as const;

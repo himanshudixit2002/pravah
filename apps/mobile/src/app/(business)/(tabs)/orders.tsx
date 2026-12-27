@@ -1,13 +1,6 @@
-import { useTranslation } from 'react-i18next';
-import { PlaceholderScreen } from '@/components/PlaceholderScreen';
+import { OrdersBoardScreen } from '@/features/business/orders/OrdersBoardScreen';
 
-export default function OrdersScreen() {
-  const { t } = useTranslation();
-  return (
-    <PlaceholderScreen
-      title={t('placeholders.orders.title')}
-      description={t('placeholders.orders.description')}
-      testID="orders-screen"
-    />
-  );
+/** Orders tab: the live board by status. */
+export default function OrdersRoute() {
+  return <OrdersBoardScreen />;
 }
